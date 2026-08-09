@@ -1,5 +1,5 @@
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CellId, ConstraintTopology, Digit, Grid, PositionMask,
+    CandidateMask, CandidateRemovals, CellId, ConstraintTopology, Digit, GridState, PositionMask,
     RegionId,
 };
 
@@ -964,7 +964,7 @@ impl Inference {
         &self.removals
     }
 
-    pub fn apply(&self, grid: &mut Grid) {
+    pub fn apply<G: GridState>(&self, grid: &mut G) {
         self.removals.apply(grid);
         if let Some((cell, digit)) = self.placement {
             grid.place(cell, digit);

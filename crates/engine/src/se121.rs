@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use sukaku_forge_core::{Grid, VariantConfig};
+use sukaku_forge_core::{GridState, VariantConfig};
 
 use crate::aligned_exclusion::{
     find_aligned_pair_exclusion_se121, find_aligned_triplet_exclusion_se121,
@@ -228,30 +228,37 @@ pub struct Se121Solver;
 
 impl Se121Solver {
     /// Return the first accepted inference with uniqueness deductions disabled.
-    pub fn next_inference(self, grid: &Grid) -> Result<Option<Inference>, Se121VariantError> {
+    pub fn next_inference<G: GridState>(
+        self,
+        grid: &G,
+    ) -> Result<Option<Inference>, Se121VariantError> {
         self.next_inference_with_options(grid, Se121Options::default())
     }
 
     /// Return the first accepted inference under explicit product options.
-    pub fn next_inference_with_options(
+    pub fn next_inference_with_options<G: GridState>(
         self,
-        grid: &Grid,
+        grid: &G,
         options: Se121Options,
     ) -> Result<Option<Inference>, Se121VariantError> {
         Self::ensure_classic(grid)?;
         Ok(self.next_classic_inference(grid, options))
     }
 
-    fn next_classic_inference(self, grid: &Grid, options: Se121Options) -> Option<Inference> {
-        let mut chain_session = None;
+    fn next_classic_inference<G: GridState>(
+        self,
+        grid: &G,
+        options: Se121Options,
+    ) -> Option<Inference> {
+        let mut chain_session: Option<Se121ChainSession<G>> = None;
         self.next_classic_inference_with_session(grid, options, &mut chain_session)
     }
 
-    fn next_classic_inference_with_session(
+    fn next_classic_inference_with_session<G: GridState>(
         self,
-        grid: &Grid,
+        grid: &G,
         options: Se121Options,
-        chain_session: &mut Option<Se121ChainSession>,
+        chain_session: &mut Option<Se121ChainSession<G>>,
     ) -> Option<Inference> {
         for producer in SE121_PRODUCERS {
             if !options.enables(producer) {
@@ -319,19 +326,19 @@ impl Se121Solver {
 
     /// Consume and rate one classic grid without cloning it or assuming a
     /// unique solution.
-    pub fn rate(self, grid: Grid) -> Result<Se121Rating, Se121VariantError> {
+    pub fn rate<G: GridState>(self, grid: G) -> Result<Se121Rating, Se121VariantError> {
         self.rate_with_options(grid, Se121Options::default())
     }
 
     /// Consume and rate one classic grid under explicit product options.
-    pub fn rate_with_options(
+    pub fn rate_with_options<G: GridState>(
         self,
-        mut grid: Grid,
+        mut grid: G,
         options: Se121Options,
     ) -> Result<Se121Rating, Se121VariantError> {
         Self::ensure_classic(&grid)?;
         let mut tracker = Se121RatingTracker::default();
-        let mut chain_session = None;
+        let mut chain_session: Option<Se121ChainSession<G>> = None;
         loop {
             if grid.is_solved() {
                 return Ok(tracker.result);
@@ -346,8 +353,8 @@ impl Se121Solver {
         }
     }
 
-    fn ensure_classic(grid: &Grid) -> Result<(), Se121VariantError> {
-        let actual = grid.topology().config();
+    fn ensure_classic(grid: &impl GridState) -> Result<(), Se121VariantError> {
+        let actual = grid.config();
         if actual == VariantConfig::default() {
             Ok(())
         } else {
@@ -360,7 +367,7 @@ impl Se121Solver {
 mod tests {
     use std::sync::Arc;
 
-    use sukaku_forge_core::{ConstraintTopology, Grid, Puzzle, VariantConfig};
+    use sukaku_forge_core::{ClassicGrid, ConstraintTopology, Grid, Puzzle, VariantConfig};
 
     use super::{
         SE121_ENGINE_CONFIG, SE121_PRODUCERS, Se121Options, Se121Producer, Se121RatingTracker,
@@ -377,6 +384,10 @@ mod tests {
             Arc::new(ConstraintTopology::new(VariantConfig::default())),
             &puzzle,
         )
+    }
+
+    fn static_classic_grid(text: &str) -> ClassicGrid {
+        ClassicGrid::from_puzzle(&Puzzle::parse(text).unwrap())
     }
 
     #[test]
@@ -423,6 +434,80 @@ mod tests {
         let opted_in = Se121Options::allowing_uniqueness();
         assert!(opted_in.enables(Se121Producer::UniqueLoops));
         assert!(opted_in.enables(Se121Producer::BivalueUniversalGrave));
+    }
+
+    fn assert_static_classic_matches_general(puzzle: &str, options: Se121Options) {
+        let mut general = classic_grid(puzzle);
+        let mut static_classic = static_classic_grid(puzzle);
+        let mut general_session = None;
+        let mut static_session = None;
+        let mut general_tracker = Se121RatingTracker::default();
+        let mut static_tracker = Se121RatingTracker::default();
+        for step in 0..512 {
+            assert_eq!(
+                general.values_string(),
+                static_classic.values_string(),
+                "values diverged before step {step} for {puzzle}"
+            );
+            assert_eq!(
+                general.candidate_string(),
+                static_classic.candidate_string(),
+                "candidates diverged before step {step} for {puzzle}"
+            );
+            if general.is_solved() {
+                assert!(static_classic.is_solved());
+                break;
+            }
+            let general_inference = Se121Solver.next_classic_inference_with_session(
+                &general,
+                options,
+                &mut general_session,
+            );
+            let static_inference = Se121Solver.next_classic_inference_with_session(
+                &static_classic,
+                options,
+                &mut static_session,
+            );
+            assert_eq!(
+                general_inference, static_inference,
+                "selected inference diverged at step {step} for {puzzle}"
+            );
+            let inference = general_inference.expect("differential fixture remains solvable");
+            general_tracker.observe(&inference);
+            static_tracker.observe(&inference);
+            inference.apply(&mut general);
+            inference.apply(&mut static_classic);
+        }
+        assert!(
+            general.is_solved(),
+            "general fixture did not finish: {puzzle}"
+        );
+        assert!(
+            static_classic.is_solved(),
+            "static fixture did not finish: {puzzle}"
+        );
+        assert_eq!(general_tracker.result, static_tracker.result);
+    }
+
+    #[test]
+    fn static_classic_kernel_matches_general_grid_at_every_step() {
+        assert_static_classic_matches_general(
+            "300205000000000010008060200000007604009300000600080000000000920500104006070000005",
+            Se121Options::default(),
+        );
+        assert_static_classic_matches_general(
+            BUG_DEPENDENT_CLASSIC,
+            Se121Options::allowing_uniqueness(),
+        );
+    }
+
+    #[test]
+    #[ignore = "slow stepwise static/general AI Escargot 10.5 differential"]
+    fn static_classic_kernel_matches_general_ai_escargot_at_every_step() {
+        assert_static_classic_matches_general(
+            "1....7.9..3..2...8..96..5....53..9...1..8...26....4...3......1..4......7..7...3..",
+            Se121Options::default(),
+        );
     }
 
     #[test]

@@ -4,15 +4,13 @@
 //! take precedence over known defects, and uniqueness assumptions are opt-in.
 
 use std::fmt;
-use std::sync::Arc;
 
-use sukaku_forge_core::{ConstraintTopology, Grid, ParsePuzzleError, Puzzle, VariantConfig};
+use sukaku_forge_core::{ClassicGrid, ParsePuzzleError, Puzzle};
 use sukaku_forge_engine::{Se121Options, Se121Rating, Se121Solver, Se121VariantError};
 
-/// Reuses the immutable classic topology across an entire rating batch.
+/// Reusable configuration for the fixed Classic rating kernel.
 #[derive(Clone, Debug)]
 pub struct ClassicRater {
-    topology: Arc<ConstraintTopology>,
     options: Se121Options,
 }
 
@@ -20,7 +18,6 @@ impl ClassicRater {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            topology: Arc::new(ConstraintTopology::new(VariantConfig::default())),
             options: Se121Options::default(),
         }
     }
@@ -49,7 +46,7 @@ impl ClassicRater {
             return Err(RateError::InvalidLength { actual: text.len() });
         }
         let puzzle = Puzzle::parse(text).map_err(RateError::Parse)?;
-        let grid = Grid::from_classic_puzzle(Arc::clone(&self.topology), &puzzle);
+        let grid = ClassicGrid::from_puzzle(&puzzle);
         Se121Solver
             .rate_with_options(grid, self.options)
             .map_err(RateError::Variant)

@@ -1,5 +1,5 @@
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovalsBuilder, CellId, CellMask, Digit, Grid, PositionMask,
+    CandidateMask, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState, PositionMask,
     REGION_TYPE_COUNT, RegionId,
 };
 
@@ -7,13 +7,13 @@ use crate::{EngineConfig, Evidence, Inference, Rating, RatingMode, Technique};
 
 /// Find the first Java-compatible Hidden Single inference.
 #[must_use]
-pub fn find_hidden_single(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_hidden_single(grid: &impl GridState, config: EngineConfig) -> Option<Inference> {
     first_inference(|emit| visit_hidden_singles(grid, config, emit))
 }
 
 /// Collect every Java-compatible Hidden Single inference in discovery order.
 #[must_use]
-pub fn collect_hidden_singles(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_hidden_singles(grid: &impl GridState, config: EngineConfig) -> Vec<Inference> {
     collect_unique_inferences(
         |emit| visit_hidden_singles(grid, config, emit),
         direct_hint_equality_key,
@@ -21,20 +21,15 @@ pub fn collect_hidden_singles(grid: &Grid, config: EngineConfig) -> Vec<Inferenc
 }
 
 fn visit_hidden_singles(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     emit: &mut dyn FnMut(Inference) -> bool,
 ) {
     for alone_only in [true, false] {
         for type_index in hidden_set_family_order(grid, config) {
-            for region_index in 0..grid.topology().region_count(type_index) {
+            for region_index in 0..grid.region_count(type_index) {
                 let region = region_id(type_index, region_index);
-                let empty_count = grid
-                    .topology()
-                    .region_cells(region)
-                    .iter()
-                    .filter(|&&raw_cell| grid.value(cell_id(raw_cell)) == 0)
-                    .count();
+                let empty_count = grid.empty_cell_count(region);
                 let alone = empty_count == 1;
                 if alone != alone_only {
                     continue;
@@ -45,7 +40,7 @@ fn visit_hidden_singles(
                     else {
                         continue;
                     };
-                    let cell = cell_id(grid.topology().region_cells(region)[usize::from(position)]);
+                    let cell = cell_id(grid.region_cells(region)[usize::from(position)]);
                     let rating = if alone {
                         Rating::from_tenths(10)
                     } else if type_index == 0 {
@@ -70,20 +65,24 @@ fn visit_hidden_singles(
 
 /// Find the first unresolved cell with exactly one candidate.
 #[must_use]
-pub fn find_naked_single(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_naked_single(grid: &impl GridState, config: EngineConfig) -> Option<Inference> {
     first_inference(|emit| visit_naked_singles(grid, config, emit))
 }
 
 /// Collect every unresolved cell with exactly one candidate, in cell order.
 #[must_use]
-pub fn collect_naked_singles(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_naked_singles(grid: &impl GridState, config: EngineConfig) -> Vec<Inference> {
     collect_unique_inferences(
         |emit| visit_naked_singles(grid, config, emit),
         direct_hint_equality_key,
     )
 }
 
-fn visit_naked_singles(grid: &Grid, config: EngineConfig, emit: &mut dyn FnMut(Inference) -> bool) {
+fn visit_naked_singles(
+    grid: &impl GridState,
+    config: EngineConfig,
+    emit: &mut dyn FnMut(Inference) -> bool,
+) {
     for raw_cell in 0_u8..81 {
         let cell = cell_id(raw_cell);
         if grid.value(cell) != 0 {
@@ -110,34 +109,37 @@ fn visit_naked_singles(grid: &Grid, config: EngineConfig, emit: &mut dyn FnMut(I
 
 /// Find the first direct Hidden Pair or Triplet.
 #[must_use]
-pub fn find_direct_hidden_set(grid: &Grid, config: EngineConfig, degree: u8) -> Option<Inference> {
+pub fn find_direct_hidden_set(
+    grid: &impl GridState,
+    config: EngineConfig,
+    degree: u8,
+) -> Option<Inference> {
     first_inference(|emit| visit_direct_hidden_sets(grid, config, degree, emit))
 }
 
 /// Collect every direct Hidden Pair or Triplet in Java discovery order.
 #[must_use]
-pub fn collect_direct_hidden_sets(grid: &Grid, config: EngineConfig, degree: u8) -> Vec<Inference> {
+pub fn collect_direct_hidden_sets(
+    grid: &impl GridState,
+    config: EngineConfig,
+    degree: u8,
+) -> Vec<Inference> {
     // DirectHiddenSetHint inherits Object identity: Java retains structurally
     // equal discoveries, so this collector deliberately performs no dedup.
     collect_inferences(|emit| visit_direct_hidden_sets(grid, config, degree, emit))
 }
 
 fn visit_direct_hidden_sets(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     degree: u8,
     emit: &mut dyn FnMut(Inference) -> bool,
 ) {
     assert!(matches!(degree, 2 | 3));
     for type_index in hidden_set_family_order(grid, config) {
-        for region_index in 0..grid.topology().region_count(type_index) {
+        for region_index in 0..grid.region_count(type_index) {
             let region = region_id(type_index, region_index);
-            let empty_count = grid
-                .topology()
-                .region_cells(region)
-                .iter()
-                .filter(|&&raw_cell| grid.value(cell_id(raw_cell)) == 0)
-                .count();
+            let empty_count = grid.empty_cell_count(region);
             if empty_count <= usize::from(degree) {
                 continue;
             }
@@ -171,8 +173,7 @@ fn visit_direct_hidden_sets(
                     let Some(target_position) = original.without(tuple_positions).single() else {
                         continue;
                     };
-                    let target =
-                        cell_id(grid.topology().region_cells(region)[usize::from(target_position)]);
+                    let target = cell_id(grid.region_cells(region)[usize::from(target_position)]);
                     let (technique, rating) = match (degree, config.rating_mode) {
                         (2, _) => (Technique::DirectHiddenPair, Rating::from_tenths(20)),
                         (3, RatingMode::Original) => {
@@ -205,7 +206,7 @@ fn visit_direct_hidden_sets(
 
 /// Find the first direct Pointing/Claiming placement in Java producer order.
 #[must_use]
-pub fn find_direct_locking(grid: &Grid) -> Option<Inference> {
+pub fn find_direct_locking(grid: &impl GridState) -> Option<Inference> {
     first_inference(|emit| visit_direct_locking(grid, emit))
 }
 
@@ -217,47 +218,46 @@ pub fn find_direct_locking(grid: &Grid) -> Option<Inference> {
 /// digit loop outside the region loops; keep that behavior isolated in
 /// [`find_direct_locking`].
 #[must_use]
-pub(crate) fn find_direct_locking_se121(grid: &Grid) -> Option<Inference> {
+pub(crate) fn find_direct_locking_se121(grid: &impl GridState) -> Option<Inference> {
     first_inference(|emit| visit_direct_locking_se121(grid, emit))
 }
 
 /// Collect every direct Pointing/Claiming placement in Java discovery order.
 #[must_use]
-pub fn collect_direct_locking(grid: &Grid) -> Vec<Inference> {
+pub fn collect_direct_locking(grid: &impl GridState) -> Vec<Inference> {
     collect_unique_inferences(
         |emit| visit_direct_locking(grid, emit),
         |inference| locking_hint_equality_key(grid, inference),
     )
 }
 
-fn visit_direct_locking(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
-    if !grid.topology().config().blocks {
+fn visit_direct_locking(grid: &impl GridState, emit: &mut dyn FnMut(Inference) -> bool) {
+    if !grid.config().blocks {
         return;
     }
     for (primary_type, secondary_type) in locking_family_pairs(grid) {
         for value in 1_u8..=9 {
             let candidate = digit(value);
-            for primary_index in 0..grid.topology().region_count(primary_type) {
+            for primary_index in 0..grid.region_count(primary_type) {
                 let primary = region_id(primary_type, primary_index);
                 let primary_positions = grid.region_candidate_positions(primary, candidate);
                 if primary_positions.count() < 2 {
                     continue;
                 }
-                for secondary_index in 0..grid.topology().region_count(secondary_type) {
+                for secondary_index in 0..grid.region_count(secondary_type) {
                     let secondary = region_id(secondary_type, secondary_index);
-                    let primary_overlap = grid.topology().overlap_positions(primary, secondary);
+                    let primary_overlap = grid.overlap_positions(primary, secondary);
                     if primary_overlap.is_empty()
                         || !primary_positions.without(primary_overlap).is_empty()
                     {
                         continue;
                     }
-                    for following_index in 0..grid.topology().region_count(primary_type) {
+                    for following_index in 0..grid.region_count(primary_type) {
                         if following_index == primary_index {
                             continue;
                         }
                         let following = region_id(primary_type, following_index);
-                        let following_overlap =
-                            grid.topology().overlap_positions(following, secondary);
+                        let following_overlap = grid.overlap_positions(following, secondary);
                         if following_overlap.is_empty() {
                             continue;
                         }
@@ -271,11 +271,9 @@ fn visit_direct_locking(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
                         else {
                             continue;
                         };
-                        let target = cell_id(
-                            grid.topology().region_cells(following)[usize::from(target_position)],
-                        );
-                        let secondary_overlap =
-                            grid.topology().overlap_positions(secondary, primary);
+                        let target =
+                            cell_id(grid.region_cells(following)[usize::from(target_position)]);
+                        let secondary_overlap = grid.overlap_positions(secondary, primary);
                         let pattern_positions = grid
                             .region_candidate_positions(secondary, candidate)
                             .intersect(secondary_overlap);
@@ -304,16 +302,16 @@ fn visit_direct_locking(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
     }
 }
 
-fn visit_direct_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
-    if !grid.topology().config().blocks {
+fn visit_direct_locking_se121(grid: &impl GridState, emit: &mut dyn FnMut(Inference) -> bool) {
+    if !grid.config().blocks {
         return;
     }
     for (primary_type, secondary_type) in locking_family_pairs(grid) {
-        for primary_index in 0..grid.topology().region_count(primary_type) {
+        for primary_index in 0..grid.region_count(primary_type) {
             let primary = region_id(primary_type, primary_index);
-            for secondary_index in 0..grid.topology().region_count(secondary_type) {
+            for secondary_index in 0..grid.region_count(secondary_type) {
                 let secondary = region_id(secondary_type, secondary_index);
-                let primary_overlap = grid.topology().overlap_positions(primary, secondary);
+                let primary_overlap = grid.overlap_positions(primary, secondary);
                 if primary_overlap.is_empty() {
                     continue;
                 }
@@ -325,13 +323,12 @@ fn visit_direct_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bo
                     {
                         continue;
                     }
-                    for following_index in 0..grid.topology().region_count(primary_type) {
+                    for following_index in 0..grid.region_count(primary_type) {
                         if following_index == primary_index {
                             continue;
                         }
                         let following = region_id(primary_type, following_index);
-                        let following_overlap =
-                            grid.topology().overlap_positions(following, secondary);
+                        let following_overlap = grid.overlap_positions(following, secondary);
                         if following_overlap.is_empty() {
                             continue;
                         }
@@ -345,11 +342,9 @@ fn visit_direct_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bo
                         else {
                             continue;
                         };
-                        let target = cell_id(
-                            grid.topology().region_cells(following)[usize::from(target_position)],
-                        );
-                        let secondary_overlap =
-                            grid.topology().overlap_positions(secondary, primary);
+                        let target =
+                            cell_id(grid.region_cells(following)[usize::from(target_position)]);
+                        let secondary_overlap = grid.overlap_positions(secondary, primary);
                         let pattern_positions = grid
                             .region_candidate_positions(secondary, candidate)
                             .intersect(secondary_overlap);
@@ -380,48 +375,48 @@ fn visit_direct_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bo
 
 /// Find the first ordinary Pointing/Claiming elimination.
 #[must_use]
-pub fn find_locking(grid: &Grid) -> Option<Inference> {
+pub fn find_locking(grid: &impl GridState) -> Option<Inference> {
     first_inference(|emit| visit_locking(grid, emit))
 }
 
 /// Find the first ordinary Pointing/Claiming elimination in pristine SE 1.2.1
 /// producer order.
 #[must_use]
-pub(crate) fn find_locking_se121(grid: &Grid) -> Option<Inference> {
+pub(crate) fn find_locking_se121(grid: &impl GridState) -> Option<Inference> {
     first_inference(|emit| visit_locking_se121(grid, emit))
 }
 
 /// Collect every ordinary Pointing/Claiming elimination in discovery order.
 #[must_use]
-pub fn collect_locking(grid: &Grid) -> Vec<Inference> {
+pub fn collect_locking(grid: &impl GridState) -> Vec<Inference> {
     collect_unique_inferences(
         |emit| visit_locking(grid, emit),
         |inference| locking_hint_equality_key(grid, inference),
     )
 }
 
-fn visit_locking(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
-    if !grid.topology().config().blocks {
+fn visit_locking(grid: &impl GridState, emit: &mut dyn FnMut(Inference) -> bool) {
+    if !grid.config().blocks {
         return;
     }
     for (primary_type, secondary_type) in locking_family_pairs(grid) {
         for value in 1_u8..=9 {
             let candidate = digit(value);
-            for primary_index in 0..grid.topology().region_count(primary_type) {
+            for primary_index in 0..grid.region_count(primary_type) {
                 let primary = region_id(primary_type, primary_index);
                 let primary_positions = grid.region_candidate_positions(primary, candidate);
                 if primary_positions.count() < 2 {
                     continue;
                 }
-                for secondary_index in 0..grid.topology().region_count(secondary_type) {
+                for secondary_index in 0..grid.region_count(secondary_type) {
                     let secondary = region_id(secondary_type, secondary_index);
-                    let primary_overlap = grid.topology().overlap_positions(primary, secondary);
+                    let primary_overlap = grid.overlap_positions(primary, secondary);
                     if primary_overlap.is_empty()
                         || !primary_positions.without(primary_overlap).is_empty()
                     {
                         continue;
                     }
-                    let secondary_overlap = grid.topology().overlap_positions(secondary, primary);
+                    let secondary_overlap = grid.overlap_positions(secondary, primary);
                     let secondary_positions = grid.region_candidate_positions(secondary, candidate);
                     let pattern_positions = secondary_positions.intersect(secondary_overlap);
                     let removable_positions = secondary_positions.without(secondary_overlap);
@@ -430,7 +425,7 @@ fn visit_locking(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
                     );
                     for position in removable_positions.iter() {
                         builder.add(
-                            cell_id(grid.topology().region_cells(secondary)[usize::from(position)]),
+                            cell_id(grid.region_cells(secondary)[usize::from(position)]),
                             CandidateMask::of(candidate),
                         );
                     }
@@ -462,16 +457,16 @@ fn visit_locking(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
     }
 }
 
-fn visit_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
-    if !grid.topology().config().blocks {
+fn visit_locking_se121(grid: &impl GridState, emit: &mut dyn FnMut(Inference) -> bool) {
+    if !grid.config().blocks {
         return;
     }
     for (primary_type, secondary_type) in locking_family_pairs(grid) {
-        for primary_index in 0..grid.topology().region_count(primary_type) {
+        for primary_index in 0..grid.region_count(primary_type) {
             let primary = region_id(primary_type, primary_index);
-            for secondary_index in 0..grid.topology().region_count(secondary_type) {
+            for secondary_index in 0..grid.region_count(secondary_type) {
                 let secondary = region_id(secondary_type, secondary_index);
-                let primary_overlap = grid.topology().overlap_positions(primary, secondary);
+                let primary_overlap = grid.overlap_positions(primary, secondary);
                 if primary_overlap.is_empty() {
                     continue;
                 }
@@ -483,7 +478,7 @@ fn visit_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
                     {
                         continue;
                     }
-                    let secondary_overlap = grid.topology().overlap_positions(secondary, primary);
+                    let secondary_overlap = grid.overlap_positions(secondary, primary);
                     let secondary_positions = grid.region_candidate_positions(secondary, candidate);
                     let pattern_positions = secondary_positions.intersect(secondary_overlap);
                     let removable_positions = secondary_positions.without(secondary_overlap);
@@ -492,7 +487,7 @@ fn visit_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
                     );
                     for position in removable_positions.iter() {
                         builder.add(
-                            cell_id(grid.topology().region_cells(secondary)[usize::from(position)]),
+                            cell_id(grid.region_cells(secondary)[usize::from(position)]),
                             CandidateMask::of(candidate),
                         );
                     }
@@ -526,23 +521,23 @@ fn visit_locking_se121(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
 
 /// Find the first Generalized Intersections elimination.
 #[must_use]
-pub fn find_generalized_intersections(grid: &Grid) -> Option<Inference> {
+pub fn find_generalized_intersections(grid: &impl GridState) -> Option<Inference> {
     first_inference(|emit| visit_generalized_intersections(grid, emit))
 }
 
 /// Collect every Generalized Intersections elimination in discovery order.
 #[must_use]
-pub fn collect_generalized_intersections(grid: &Grid) -> Vec<Inference> {
+pub fn collect_generalized_intersections(grid: &impl GridState) -> Vec<Inference> {
     // VLockingHint compares its freshly allocated Cell[] by reference, so no
     // two producer discoveries compare equal in released Java.
     collect_inferences(|emit| visit_generalized_intersections(grid, emit))
 }
 
-fn visit_generalized_intersections(grid: &Grid, emit: &mut dyn FnMut(Inference) -> bool) {
+fn visit_generalized_intersections(grid: &impl GridState, emit: &mut dyn FnMut(Inference) -> bool) {
     for type_index in generalized_intersection_family_order(grid) {
         for value in 1_u8..=9 {
             let candidate = digit(value);
-            for region_index in 0..grid.topology().region_count(type_index) {
+            for region_index in 0..grid.region_count(type_index) {
                 let region = region_id(type_index, region_index);
                 let locked_positions = grid.region_candidate_positions(region, candidate);
                 if !(2..=6).contains(&locked_positions.count()) {
@@ -550,18 +545,14 @@ fn visit_generalized_intersections(grid: &Grid, emit: &mut dyn FnMut(Inference) 
                 }
                 let mut positions = locked_positions.iter();
                 let first_position = positions.next().expect("at least two locked positions");
-                let first_cell =
-                    cell_id(grid.topology().region_cells(region)[usize::from(first_position)]);
-                let mut victims = grid.topology().visible_mask(first_cell);
+                let first_cell = cell_id(grid.region_cells(region)[usize::from(first_position)]);
+                let mut victims = grid.visible_mask(first_cell);
                 for position in positions {
-                    let locked_cell =
-                        cell_id(grid.topology().region_cells(region)[usize::from(position)]);
-                    victims = victims.intersect(grid.topology().visible_mask(locked_cell));
+                    let locked_cell = cell_id(grid.region_cells(region)[usize::from(position)]);
+                    victims = victims.intersect(grid.visible_mask(locked_cell));
                 }
                 for position in locked_positions.iter() {
-                    victims.remove(cell_id(
-                        grid.topology().region_cells(region)[usize::from(position)],
-                    ));
+                    victims.remove(cell_id(grid.region_cells(region)[usize::from(position)]));
                 }
                 victims = victims.intersect(grid.candidate_cells(candidate));
                 let mut builder = CandidateRemovalsBuilder::with_capacity(victims.count() as usize);
@@ -644,7 +635,10 @@ struct LockingHintEqualityKey {
     pattern_cells: CellMask,
 }
 
-fn locking_hint_equality_key(grid: &Grid, inference: &Inference) -> LockingHintEqualityKey {
+fn locking_hint_equality_key(
+    grid: &impl GridState,
+    inference: &Inference,
+) -> LockingHintEqualityKey {
     let (secondary, pattern_positions, digit) = match inference.evidence() {
         Evidence::DirectLocking {
             secondary,
@@ -667,9 +661,7 @@ fn locking_hint_equality_key(grid: &Grid, inference: &Inference) -> LockingHintE
     };
     let mut pattern_cells = CellMask::EMPTY;
     for position in pattern_positions.iter() {
-        pattern_cells.insert(cell_id(
-            grid.topology().region_cells(secondary)[usize::from(position)],
-        ));
+        pattern_cells.insert(cell_id(grid.region_cells(secondary)[usize::from(position)]));
     }
     LockingHintEqualityKey {
         digit,
@@ -688,20 +680,23 @@ const WINDOW_LOCKING_FAMILY_PAIRS: &[(usize, usize)] =
     &[(4, 2), (4, 1), (2, 4), (1, 4), (0, 4), (4, 0)];
 const WINDOW_DISJOINT_LOCKING_FAMILY_PAIRS: &[(usize, usize)] = &[(4, 3), (3, 4)];
 
-fn hidden_set_family_order(grid: &Grid, config: EngineConfig) -> impl Iterator<Item = usize> + '_ {
-    let topology = grid.topology();
+fn hidden_set_family_order(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> impl Iterator<Item = usize> + '_ {
+    let variant = grid.config();
     HIDDEN_SET_FAMILY_ORDER
         .iter()
         .copied()
         .filter(move |&type_index| match type_index {
-            0 => topology.config().blocks,
+            0 => variant.blocks,
             1 | 2 => true,
-            _ => !config.variant_latin && topology.is_region_type_active(type_index),
+            _ => !config.variant_latin && grid.is_region_type_active(type_index),
         })
 }
 
-fn locking_family_pairs(grid: &Grid) -> impl Iterator<Item = (usize, usize)> {
-    let variant = grid.topology().config();
+fn locking_family_pairs(grid: &impl GridState) -> impl Iterator<Item = (usize, usize)> {
+    let variant = grid.config();
     CLASSIC_LOCKING_FAMILY_PAIRS
         .iter()
         .copied()
@@ -725,15 +720,17 @@ fn locking_family_pairs(grid: &Grid) -> impl Iterator<Item = (usize, usize)> {
         )
 }
 
-fn generalized_intersection_family_order(grid: &Grid) -> impl Iterator<Item = usize> + '_ {
-    let topology = grid.topology();
+fn generalized_intersection_family_order(
+    grid: &impl GridState,
+) -> impl Iterator<Item = usize> + '_ {
+    let variant = grid.config();
     GENERALIZED_INTERSECTION_FAMILY_ORDER
         .iter()
         .copied()
         .filter(move |&type_index| match type_index {
-            0 => topology.config().blocks,
+            0 => variant.blocks,
             1 | 2 => true,
-            _ => topology.is_region_type_active(type_index),
+            _ => grid.is_region_type_active(type_index),
         })
 }
 

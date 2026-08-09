@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, Digit, Grid,
+    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, Digit, GridState,
     NonConsecutiveMode, REGION_TYPE_COUNT, RegionId,
 };
 
@@ -247,18 +247,18 @@ pub(crate) struct Implications {
 }
 
 impl Implications {
-    pub(crate) fn new(grid: &Grid, config: EngineConfig) -> Self {
+    pub(crate) fn new(grid: &impl GridState, config: EngineConfig) -> Self {
         Self::build(grid, config, true)
     }
 
     /// Build only immutable weak links for dynamic chaining. Same-cell weak
     /// links and every strong link are derived from the live branch grid, so
     /// their static counterparts would be dead work.
-    pub(crate) fn weak_only(grid: &Grid, config: EngineConfig) -> Self {
+    pub(crate) fn weak_only(grid: &impl GridState, config: EngineConfig) -> Self {
         Self::build(grid, config, false)
     }
 
-    fn build(grid: &Grid, config: EngineConfig, include_static_links: bool) -> Self {
+    fn build(grid: &impl GridState, config: EngineConfig, include_static_links: bool) -> Self {
         let mut result = Self {
             cell_off: ImplicationTable::with_capacity(if include_static_links { 2_048 } else { 0 }),
             weak_off: ImplicationTable::with_capacity(16_384),
@@ -270,8 +270,7 @@ impl Implications {
             }),
         };
         let region_types = active_region_types(grid, config);
-        let topology = grid.topology();
-        let variant = topology.config();
+        let variant = grid.config();
 
         for raw_cell in 0_u8..81 {
             let cell = CellId::new(raw_cell).expect("cell index loop");
@@ -310,13 +309,13 @@ impl Implications {
                 weak_seen[cell.index()] = true;
                 let mut strong_seen = [false; 81];
                 for &type_index in &region_types {
-                    let Some(region_index) = topology.cell_region_index(cell, type_index) else {
+                    let Some(region_index) = grid.cell_region_index(cell, type_index) else {
                         continue;
                     };
                     let region = RegionId::new(type_index as u8, region_index)
                         .expect("configured region id");
                     let positions = grid.region_candidate_positions(region, digit);
-                    let cells = topology.region_cells(region);
+                    let cells = grid.region_cells(region);
                     for position in positions.iter() {
                         let target = CellId::new(cells[usize::from(position)])
                             .expect("region candidate cell");
@@ -332,7 +331,7 @@ impl Implications {
                     }
 
                     if include_static_links {
-                        let source_position = topology
+                        let source_position = grid
                             .cell_position_in_region(cell, type_index)
                             .expect("source region position");
                         let mut other_positions = positions;
@@ -355,7 +354,7 @@ impl Implications {
                 }
 
                 if variant.anti_ferz {
-                    for &raw_target in topology.regular_anti_ferz_neighbors(cell) {
+                    for &raw_target in grid.topology().regular_anti_ferz_neighbors(cell) {
                         let target = CellId::new(raw_target).expect("anti-ferz target");
                         if !weak_seen[target.index()] && grid.candidates(target).contains(digit) {
                             weak_seen[target.index()] = true;
@@ -366,7 +365,7 @@ impl Implications {
                     }
                 }
                 if variant.anti_knight {
-                    for &raw_target in topology.regular_anti_knight_neighbors(cell) {
+                    for &raw_target in grid.topology().regular_anti_knight_neighbors(cell) {
                         let target = CellId::new(raw_target).expect("anti-knight target");
                         if !weak_seen[target.index()] && grid.candidates(target).contains(digit) {
                             weak_seen[target.index()] = true;
@@ -378,7 +377,8 @@ impl Implications {
                 }
 
                 if variant.forbidden_pairs && variant.non_consecutive != NonConsecutiveMode::Off {
-                    let neighbors = topology
+                    let neighbors = grid
+                        .topology()
                         .forbidden_pair_neighbors(cell)
                         .expect("enabled forbidden-pair neighbors");
                     for &raw_target in neighbors {
@@ -842,7 +842,7 @@ enum SelectedProofLocator {
 
 /// Find the first Java-ranked static Forcing Chain or bidirectional Cycle.
 #[must_use]
-pub fn find_forcing_chain_cycle(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_forcing_chain_cycle(grid: &impl GridState, config: EngineConfig) -> Option<Inference> {
     let implications = Implications::new(grid, config);
     let mut workspace = StaticChainWorkspace::new();
     let mut best: Option<RankedInference> = None;
@@ -930,7 +930,7 @@ pub fn find_forcing_chain_cycle(grid: &Grid, config: EngineConfig) -> Option<Inf
 /// compact inference summaries are retained; call
 /// [`replay_forcing_chain_cycle_with_proof`] for the selected row.
 #[must_use]
-pub fn collect_forcing_chain_cycles(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_forcing_chain_cycles(grid: &impl GridState, config: EngineConfig) -> Vec<Inference> {
     let implications = Implications::new(grid, config);
     let mut workspace = StaticChainWorkspace::new();
     let mut result = InferenceCollector::new();
@@ -1018,7 +1018,7 @@ pub fn collect_forcing_chain_cycles(grid: &Grid, config: EngineConfig) -> Vec<In
 }
 
 fn offer_public_inference(
-    grid: &Grid,
+    grid: &impl GridState,
     result: &mut InferenceCollector,
     candidate: RankedInference,
 ) {
@@ -1040,7 +1040,7 @@ fn offer_public_inference(
 /// and never constructs presentation proof nodes.
 #[must_use]
 pub fn find_forcing_chain_cycle_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<ForcingChainWithProof> {
     let implications = Implications::new(grid, config);
@@ -1162,7 +1162,7 @@ pub fn find_forcing_chain_cycle_with_proof(
 /// belong to this grid/configuration.
 #[must_use]
 pub fn replay_forcing_chain_cycle_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> Option<ForcingChainWithProof> {
@@ -1247,7 +1247,7 @@ pub fn replay_forcing_chain_cycle_with_proof(
 /// all-hints session.
 #[must_use]
 pub fn replay_forcing_chain_cycle_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> SelectedChainProof {
@@ -1260,20 +1260,23 @@ pub fn replay_forcing_chain_cycle_proof(
 /// Collect every Java-ranked static FCC hint with its complete implication
 /// graph. Nested dynamic chains consume this path; the public first-hint path
 /// above remains compact and streaming.
-pub(crate) fn collect_forcing_chain_proofs(grid: &Grid, config: EngineConfig) -> Vec<NestedHint> {
+pub(crate) fn collect_forcing_chain_proofs(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Vec<NestedHint> {
     collect_forcing_chain_proofs_impl(grid, config, false)
 }
 
 /// Corrected SE121 nested-chain collector with exact negative root pruning.
 pub(crate) fn collect_forcing_chain_proofs_se121(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Vec<NestedHint> {
     collect_forcing_chain_proofs_impl(grid, config, true)
 }
 
 fn collect_forcing_chain_proofs_impl(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     use_root_prefilter: bool,
 ) -> Vec<NestedHint> {
@@ -1370,7 +1373,7 @@ fn collect_forcing_chain_proofs_impl(
 }
 
 fn cycle_nested_hint(
-    grid: &Grid,
+    grid: &impl GridState,
     arena: &Arena,
     forward_arena: Arc<ProofArena>,
     terminal: u32,
@@ -1407,7 +1410,7 @@ fn cycle_nested_hint(
 }
 
 fn forcing_nested_hint(
-    grid: &Grid,
+    grid: &impl GridState,
     arena: &Arena,
     terminal: u32,
     kind: ChainKind,
@@ -1488,7 +1491,7 @@ fn keep_best_with_locator(
 fn materialize_selected_proof(
     workspace: &mut StaticChainWorkspace,
     implications: &Implications,
-    grid: &Grid,
+    grid: &impl GridState,
     locator: SelectedProofLocator,
 ) -> SelectedChainProof {
     match locator {
@@ -1559,7 +1562,7 @@ fn materialize_selected_proof(
 }
 
 fn materialize_chain_view(
-    grid: &Grid,
+    grid: &impl GridState,
     arena: &Arena,
     target_to_root: &[u32],
     kind: ChainProofViewKind,
@@ -1631,14 +1634,13 @@ fn chain_state(key: u16) -> ChainState {
     }
 }
 
-fn chain_cause(grid: &Grid, arena: &Arena, node_id: u32) -> ChainCause {
+fn chain_cause(grid: &impl GridState, arena: &Arena, node_id: u32) -> ChainCause {
     let node = arena.node(node_id);
     match node.on_cause {
         OnCause::None => ChainCause::None,
         OnCause::HiddenRegion(type_index) => {
             let (cell, _) = decode_candidate(node.key);
             let region_index = grid
-                .topology()
                 .cell_region_index(cell, usize::from(type_index))
                 .expect("chain cause region contains its potential");
             ChainCause::Region(
@@ -1834,7 +1836,7 @@ fn search_forcing(
     None
 }
 
-fn cycle_removals(grid: &Grid, arena: &Arena, terminal: u32) -> CandidateRemovals {
+fn cycle_removals(grid: &impl GridState, arena: &Arena, terminal: u32) -> CandidateRemovals {
     let path = arena.path_to_root(terminal);
     debug_assert!(path.len() >= 2);
     let mut chain_cells = [false; 81];
@@ -1849,7 +1851,7 @@ fn cycle_removals(grid: &Grid, arena: &Arena, terminal: u32) -> CandidateRemoval
     for &node in &path[..path.len() - 1] {
         let node_key = arena.node(node).key;
         let (cell, digit) = decode_candidate(node_key);
-        for &raw_peer in grid.topology().visible_peers(cell) {
+        for &raw_peer in grid.visible_peers(cell) {
             let peer = CellId::new(raw_peer).expect("visible peer");
             if chain_cells[peer.index()] || !grid.candidates(peer).contains(digit) {
                 continue;
@@ -1876,7 +1878,7 @@ fn cycle_removals(grid: &Grid, arena: &Arena, terminal: u32) -> CandidateRemoval
     removals.build()
 }
 
-fn forcing_removals(grid: &Grid, arena: &Arena, terminal: u32) -> CandidateRemovals {
+fn forcing_removals(grid: &impl GridState, arena: &Arena, terminal: u32) -> CandidateRemovals {
     let target_key = arena.node(terminal).key;
     let (target_cell, target_digit) = decode_candidate(target_key);
     let mut removals = CandidateRemovalsBuilder::with_capacity(1);
@@ -1893,7 +1895,7 @@ fn forcing_removals(grid: &Grid, arena: &Arena, terminal: u32) -> CandidateRemov
 }
 
 fn cycle_inference(
-    grid: &Grid,
+    grid: &impl GridState,
     arena: &Arena,
     terminal: u32,
     kind: ChainKind,
@@ -1913,7 +1915,7 @@ fn cycle_inference(
     for &node in &path[..path.len() - 1] {
         let node_key = arena.node(node).key;
         let (cell, digit) = decode_candidate(node_key);
-        for &raw_peer in grid.topology().visible_peers(cell) {
+        for &raw_peer in grid.visible_peers(cell) {
             let peer = CellId::new(raw_peer).expect("visible peer");
             if chain_cells[peer.index()] || !grid.candidates(peer).contains(digit) {
                 continue;
@@ -1977,7 +1979,7 @@ fn cycle_inference(
 }
 
 fn forcing_inference(
-    grid: &Grid,
+    grid: &impl GridState,
     arena: &Arena,
     terminal: u32,
     kind: ChainKind,
@@ -2065,16 +2067,18 @@ fn chain_rating(kind: ChainKind, complexity: u16) -> (Rating, f64) {
     (Rating::from_tenths(base_tenths + increments), base + added)
 }
 
-pub(crate) fn active_region_types(grid: &Grid, config: EngineConfig) -> Vec<usize> {
-    let topology = grid.topology();
+pub(crate) fn active_region_types<G: GridState>(grid: &G, config: EngineConfig) -> Vec<usize> {
+    if G::IS_STATIC_CLASSIC {
+        return vec![0, 1, 2];
+    }
     let mut result = Vec::with_capacity(REGION_TYPE_COUNT);
-    if topology.config().blocks {
+    if grid.config().blocks {
         result.push(0);
     }
     result.extend([1, 2]);
     if !effective_variant_latin(grid, config) {
         for type_index in 3..REGION_TYPE_COUNT {
-            if topology.is_region_type_active(type_index) {
+            if grid.is_region_type_active(type_index) {
                 result.push(type_index);
             }
         }
@@ -2082,8 +2086,11 @@ pub(crate) fn active_region_types(grid: &Grid, config: EngineConfig) -> Vec<usiz
     result
 }
 
-fn effective_variant_latin(grid: &Grid, config: EngineConfig) -> bool {
-    let variant = grid.topology().config();
+fn effective_variant_latin<G: GridState>(grid: &G, config: EngineConfig) -> bool {
+    if G::IS_STATIC_CLASSIC {
+        return true;
+    }
+    let variant = grid.config();
     config.variant_latin
         || !(variant.disjoint_groups
             || variant.windows

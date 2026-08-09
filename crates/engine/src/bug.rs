@@ -1,7 +1,7 @@
 use std::array;
 
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, Grid,
+    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState,
     NonConsecutiveMode, REGION_TYPE_COUNT, RegionId, se121_classic_peers,
 };
 
@@ -15,14 +15,17 @@ use crate::{
 /// This port keeps the same ordered search but validates a primitive mask
 /// snapshot, avoiding a topology/cache clone on every unsuccessful probe.
 #[must_use]
-pub fn find_bivalue_universal_grave(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_bivalue_universal_grave(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Option<Inference> {
     BugSearch::new(grid, config, false).find()
 }
 
 /// Find the first BUG using pristine SE 1.2.1 common-cell insertion order.
 #[must_use]
 pub(crate) fn find_bivalue_universal_grave_se121(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<Inference> {
     BugSearch::new(grid, config, true).find()
@@ -31,12 +34,15 @@ pub(crate) fn find_bivalue_universal_grave_se121(
 /// Collect every Java-compatible Bivalue Universal Grave hint in producer
 /// order, including all shared-region Type 4 and naked-set Type 3 variants.
 #[must_use]
-pub fn collect_bivalue_universal_grave(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_bivalue_universal_grave(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Vec<Inference> {
     BugSearch::new(grid, config, false).collect()
 }
 
-struct BugSearch<'a> {
-    grid: &'a Grid,
+struct BugSearch<'a, G: GridState> {
+    grid: &'a G,
     config: EngineConfig,
     se121_order: bool,
     variant_latin: bool,
@@ -49,8 +55,8 @@ struct BugSearch<'a> {
     common_cells: Option<CellMask>,
 }
 
-impl<'a> BugSearch<'a> {
-    fn new(grid: &'a Grid, config: EngineConfig, se121_order: bool) -> Self {
+impl<'a, G: GridState> BugSearch<'a, G> {
+    fn new(grid: &'a G, config: EngineConfig, se121_order: bool) -> Self {
         Self {
             grid,
             config,
@@ -146,9 +152,9 @@ impl<'a> BugSearch<'a> {
             if !self.region_type_enabled(type_index) {
                 continue;
             }
-            for region_index in 0..self.grid.topology().region_count(type_index) {
+            for region_index in 0..self.grid.region_count(type_index) {
                 let region = region(type_index, region_index);
-                let region_cells = *self.grid.topology().region_cells(region);
+                let region_cells = *self.grid.region_cells(region);
                 for digit in digits() {
                     let positions = self.grid.region_candidate_positions(region, digit);
                     let count = positions.count();
@@ -223,7 +229,7 @@ impl<'a> BugSearch<'a> {
         }
         self.stripped[bug_cell.index()].remove(digit);
 
-        let visible = self.grid.topology().visible_mask(bug_cell);
+        let visible = self.grid.visible_mask(bug_cell);
         let common = self
             .common_cells
             .map_or(visible, |current| current.intersect(visible))
@@ -245,12 +251,11 @@ impl<'a> BugSearch<'a> {
             if !self.region_type_enabled(type_index) {
                 continue;
             }
-            for region_index in 0..self.grid.topology().region_count(type_index) {
+            for region_index in 0..self.grid.region_count(type_index) {
                 let region = region(type_index, region_index);
                 for digit in digits() {
                     let count = self
                         .grid
-                        .topology()
                         .region_cells(region)
                         .iter()
                         .filter(|&&raw| self.stripped[usize::from(raw)].contains(digit))
@@ -265,7 +270,7 @@ impl<'a> BugSearch<'a> {
     }
 
     fn is_restricted(&self) -> bool {
-        let variant = self.grid.topology().config();
+        let variant = self.grid.config();
         if !variant.anti_ferz
             && !variant.anti_knight
             && variant.non_consecutive == NonConsecutiveMode::Off
@@ -476,10 +481,7 @@ impl<'a> BugSearch<'a> {
         let mut region_cells = [cell(0); 9];
         let mut region_cell_count = 0;
         let mut add_if_in_region = |common_cell| {
-            if self
-                .grid
-                .topology()
-                .cell_region_index(common_cell, type_index)
+            if self.grid.cell_region_index(common_cell, type_index)
                 == Some(region.region_index() as u8)
             {
                 region_cells[region_cell_count] = common_cell;
@@ -590,7 +592,7 @@ impl<'a> BugSearch<'a> {
                 if !self.grid.candidates(source).contains(digit) {
                     continue;
                 }
-                let visible = self.grid.topology().visible_mask(source);
+                let visible = self.grid.visible_mask(source);
                 victims = Some(victims.map_or(visible, |current| current.intersect(visible)));
             }
             for victim in victims.expect("tuple digit has at least one source").iter() {
@@ -604,9 +606,9 @@ impl<'a> BugSearch<'a> {
 
     fn shared_region(&self, type_index: usize) -> Option<RegionId> {
         let first = *self.bug_cells[..self.bug_count].first()?;
-        let region_index = self.grid.topology().cell_region_index(first, type_index)?;
+        let region_index = self.grid.cell_region_index(first, type_index)?;
         for &bug_cell in &self.bug_cells[1..self.bug_count] {
-            if self.grid.topology().cell_region_index(bug_cell, type_index) != Some(region_index) {
+            if self.grid.cell_region_index(bug_cell, type_index) != Some(region_index) {
                 return None;
             }
         }
@@ -622,7 +624,7 @@ impl<'a> BugSearch<'a> {
     }
 
     fn type_range(&self) -> std::ops::Range<usize> {
-        let start = usize::from(!self.grid.topology().config().blocks);
+        let start = usize::from(!self.grid.config().blocks);
         start..if self.variant_latin {
             3
         } else {
@@ -631,7 +633,7 @@ impl<'a> BugSearch<'a> {
     }
 
     fn region_type_enabled(&self, type_index: usize) -> bool {
-        type_index < 3 || self.grid.topology().is_region_type_active(type_index)
+        type_index < 3 || self.grid.is_region_type_active(type_index)
     }
 }
 
@@ -647,8 +649,8 @@ fn inference(rating: u16, removals: CandidateRemovals, kind: BugKind) -> Option<
     ))
 }
 
-fn effective_variant_latin(grid: &Grid, config: EngineConfig) -> bool {
-    let variant = grid.topology().config();
+fn effective_variant_latin(grid: &impl GridState, config: EngineConfig) -> bool {
+    let variant = grid.config();
     config.variant_latin
         || !(variant.disjoint_groups
             || variant.windows

@@ -6,8 +6,18 @@ use crate::{CellId, CellMask, NonConsecutiveMode, PositionMask, RegionId, Varian
 pub const REGION_TYPE_COUNT: usize = 10;
 pub const SE121_CLASSIC_PEER_COUNT: usize = 20;
 
+pub(crate) const CLASSIC_REGION_TYPE_COUNT: usize = 3;
+pub(crate) const CLASSIC_REGION_COUNT: usize = 27;
+
 const SE121_CLASSIC_PEERS: [[u8; SE121_CLASSIC_PEER_COUNT]; CellId::COUNT] =
     build_se121_classic_peers();
+const CLASSIC_VISIBLE_PEERS: [[u8; SE121_CLASSIC_PEER_COUNT]; CellId::COUNT] =
+    build_classic_visible_peers();
+const CLASSIC_VISIBLE_MASKS: [CellMask; CellId::COUNT] = build_classic_visible_masks();
+const CLASSIC_REGIONS: [[u8; 9]; CLASSIC_REGION_COUNT] = build_classic_regions();
+const CLASSIC_REGION_MASKS: [CellMask; CLASSIC_REGION_COUNT] = build_classic_region_masks();
+const CLASSIC_OVERLAP_POSITIONS: [[PositionMask; CLASSIC_REGION_COUNT]; CLASSIC_REGION_COUNT] =
+    build_classic_overlap_positions();
 
 type PeerTable = [Vec<u8>; CellId::COUNT];
 type Regions = [Vec<[u8; 9]>; REGION_TYPE_COUNT];
@@ -22,6 +32,182 @@ type Regions = [Vec<[u8; 9]>; REGION_TYPE_COUNT];
 #[must_use]
 pub const fn se121_classic_peers(cell: CellId) -> &'static [u8; SE121_CLASSIC_PEER_COUNT] {
     &SE121_CLASSIC_PEERS[cell.index()]
+}
+
+/// Compile-time Classic peers in the general topology's ascending order.
+#[must_use]
+pub(crate) const fn classic_visible_peers(cell: CellId) -> &'static [u8; SE121_CLASSIC_PEER_COUNT] {
+    &CLASSIC_VISIBLE_PEERS[cell.index()]
+}
+
+#[must_use]
+pub(crate) const fn classic_visible_mask(cell: CellId) -> CellMask {
+    CLASSIC_VISIBLE_MASKS[cell.index()]
+}
+
+#[must_use]
+pub(crate) const fn classic_region_cells(region: RegionId) -> &'static [u8; 9] {
+    debug_assert!(region.type_index() < CLASSIC_REGION_TYPE_COUNT);
+    &CLASSIC_REGIONS[classic_region_slot(region.type_index(), region.region_index())]
+}
+
+#[must_use]
+pub(crate) const fn classic_region_mask(region: RegionId) -> CellMask {
+    debug_assert!(region.type_index() < CLASSIC_REGION_TYPE_COUNT);
+    CLASSIC_REGION_MASKS[classic_region_slot(region.type_index(), region.region_index())]
+}
+
+#[must_use]
+pub(crate) const fn classic_overlap_positions(subject: RegionId, other: RegionId) -> PositionMask {
+    CLASSIC_OVERLAP_POSITIONS[classic_region_slot(subject.type_index(), subject.region_index())]
+        [classic_region_slot(other.type_index(), other.region_index())]
+}
+
+#[must_use]
+pub(crate) const fn classic_cell_region_index(cell: CellId, type_index: usize) -> Option<u8> {
+    match type_index {
+        0 => Some(cell.row() / 3 * 3 + cell.column() / 3),
+        1 => Some(cell.row()),
+        2 => Some(cell.column()),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub(crate) const fn classic_cell_position_in_region(cell: CellId, type_index: usize) -> Option<u8> {
+    match type_index {
+        0 => Some(cell.row() % 3 * 3 + cell.column() % 3),
+        1 => Some(cell.column()),
+        2 => Some(cell.row()),
+        _ => None,
+    }
+}
+
+#[inline]
+pub(crate) const fn classic_region_slot(type_index: usize, region_index: usize) -> usize {
+    type_index * 9 + region_index
+}
+
+const fn build_classic_visible_peers() -> [[u8; SE121_CLASSIC_PEER_COUNT]; CellId::COUNT] {
+    let mut result = [[0_u8; SE121_CLASSIC_PEER_COUNT]; CellId::COUNT];
+    let mut source = 0_usize;
+    while source < CellId::COUNT {
+        let source_row = source / 9;
+        let source_column = source % 9;
+        let source_block = source_row / 3 * 3 + source_column / 3;
+        let mut length = 0_usize;
+        let mut peer = 0_usize;
+        while peer < CellId::COUNT {
+            let peer_row = peer / 9;
+            let peer_column = peer % 9;
+            let peer_block = peer_row / 3 * 3 + peer_column / 3;
+            if peer != source
+                && (peer_row == source_row
+                    || peer_column == source_column
+                    || peer_block == source_block)
+            {
+                result[source][length] = peer as u8;
+                length += 1;
+            }
+            peer += 1;
+        }
+        debug_assert!(length == SE121_CLASSIC_PEER_COUNT);
+        source += 1;
+    }
+    result
+}
+
+const fn build_classic_visible_masks() -> [CellMask; CellId::COUNT] {
+    let mut result = [CellMask::EMPTY; CellId::COUNT];
+    let mut source = 0_usize;
+    while source < CellId::COUNT {
+        let mut low = 0_u64;
+        let mut high = 0_u64;
+        let mut index = 0_usize;
+        while index < SE121_CLASSIC_PEER_COUNT {
+            let peer = CLASSIC_VISIBLE_PEERS[source][index];
+            if peer < 64 {
+                low |= 1_u64 << peer;
+            } else {
+                high |= 1_u64 << (peer - 64);
+            }
+            index += 1;
+        }
+        result[source] = CellMask::from_words(low, high);
+        source += 1;
+    }
+    result
+}
+
+const fn build_classic_regions() -> [[u8; 9]; CLASSIC_REGION_COUNT] {
+    let mut result = [[0_u8; 9]; CLASSIC_REGION_COUNT];
+    let mut region = 0_usize;
+    while region < 9 {
+        let region_row = region / 3;
+        let region_column = region % 3;
+        let mut position = 0_usize;
+        while position < 9 {
+            result[classic_region_slot(0, region)][position] =
+                ((region_row * 3 + position / 3) * 9 + region_column * 3 + position % 3) as u8;
+            result[classic_region_slot(1, region)][position] = (region * 9 + position) as u8;
+            result[classic_region_slot(2, region)][position] = (position * 9 + region) as u8;
+            position += 1;
+        }
+        region += 1;
+    }
+    result
+}
+
+const fn build_classic_region_masks() -> [CellMask; CLASSIC_REGION_COUNT] {
+    let mut result = [CellMask::EMPTY; CLASSIC_REGION_COUNT];
+    let mut region = 0_usize;
+    while region < CLASSIC_REGION_COUNT {
+        let mut low = 0_u64;
+        let mut high = 0_u64;
+        let mut position = 0_usize;
+        while position < 9 {
+            let cell = CLASSIC_REGIONS[region][position];
+            if cell < 64 {
+                low |= 1_u64 << cell;
+            } else {
+                high |= 1_u64 << (cell - 64);
+            }
+            position += 1;
+        }
+        result[region] = CellMask::from_words(low, high);
+        region += 1;
+    }
+    result
+}
+
+const fn build_classic_overlap_positions()
+-> [[PositionMask; CLASSIC_REGION_COUNT]; CLASSIC_REGION_COUNT] {
+    let mut result = [[PositionMask::EMPTY; CLASSIC_REGION_COUNT]; CLASSIC_REGION_COUNT];
+    let mut subject = 0_usize;
+    while subject < CLASSIC_REGION_COUNT {
+        let mut other = 0_usize;
+        while other < CLASSIC_REGION_COUNT {
+            let other_mask = CLASSIC_REGION_MASKS[other];
+            let mut bits = 0_u16;
+            let mut position = 0_usize;
+            while position < 9 {
+                let raw_cell = CLASSIC_REGIONS[subject][position];
+                let present = if raw_cell < 64 {
+                    other_mask.low() & (1_u64 << raw_cell) != 0
+                } else {
+                    other_mask.high() & (1_u64 << (raw_cell - 64)) != 0
+                };
+                if present {
+                    bits |= 1_u16 << position;
+                }
+                position += 1;
+            }
+            result[subject][other] = PositionMask::from_bits(bits);
+            other += 1;
+        }
+        subject += 1;
+    }
+    result
 }
 
 const fn build_se121_classic_peers() -> [[u8; SE121_CLASSIC_PEER_COUNT]; CellId::COUNT] {
@@ -647,8 +833,49 @@ impl OrderedCellIndexes {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstraintTopology, REGION_TYPE_COUNT, se121_classic_peers};
-    use crate::{CellId, VariantConfig};
+    use super::{
+        CLASSIC_REGION_TYPE_COUNT, ConstraintTopology, REGION_TYPE_COUNT,
+        classic_cell_position_in_region, classic_cell_region_index, classic_overlap_positions,
+        classic_region_cells, classic_region_mask, classic_visible_mask, classic_visible_peers,
+        se121_classic_peers,
+    };
+    use crate::{CellId, RegionId, VariantConfig};
+
+    #[test]
+    fn compile_time_classic_geometry_matches_general_topology_exhaustively() {
+        let topology = ConstraintTopology::new(VariantConfig::default());
+        for raw_cell in 0_u8..81 {
+            let cell = CellId::new(raw_cell).unwrap();
+            assert_eq!(classic_visible_peers(cell), topology.visible_peers(cell));
+            assert_eq!(classic_visible_mask(cell), topology.visible_mask(cell));
+            for type_index in 0..CLASSIC_REGION_TYPE_COUNT {
+                assert_eq!(
+                    classic_cell_region_index(cell, type_index),
+                    topology.cell_region_index(cell, type_index)
+                );
+                assert_eq!(
+                    classic_cell_position_in_region(cell, type_index),
+                    topology.cell_position_in_region(cell, type_index)
+                );
+            }
+        }
+        for type_index in 0..CLASSIC_REGION_TYPE_COUNT {
+            for region_index in 0_u8..9 {
+                let region = RegionId::new(type_index as u8, region_index).unwrap();
+                assert_eq!(classic_region_cells(region), topology.region_cells(region));
+                assert_eq!(classic_region_mask(region), topology.region_mask(region));
+                for other_type in 0..CLASSIC_REGION_TYPE_COUNT {
+                    for other_index in 0_u8..9 {
+                        let other = RegionId::new(other_type as u8, other_index).unwrap();
+                        assert_eq!(
+                            classic_overlap_positions(region, other),
+                            topology.overlap_positions(region, other)
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn classic_peer_order_matches_java() {

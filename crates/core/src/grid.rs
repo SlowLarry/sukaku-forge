@@ -185,6 +185,61 @@ impl Grid {
     }
 
     #[must_use]
+    pub const fn is_static_classic(&self) -> bool {
+        matches!(self.region_positions, GridRegionPositions::Classic(_))
+    }
+
+    #[must_use]
+    pub fn config(&self) -> VariantConfig {
+        self.topology.config()
+    }
+
+    #[must_use]
+    pub fn is_region_type_active(&self, type_index: usize) -> bool {
+        self.topology.is_region_type_active(type_index)
+    }
+
+    #[must_use]
+    pub fn region_count(&self, type_index: usize) -> usize {
+        self.topology.region_count(type_index)
+    }
+
+    #[must_use]
+    pub fn region_cells(&self, region: RegionId) -> &[u8; 9] {
+        self.topology.region_cells(region)
+    }
+
+    #[must_use]
+    pub fn region_mask(&self, region: RegionId) -> CellMask {
+        self.topology.region_mask(region)
+    }
+
+    #[must_use]
+    pub fn overlap_positions(&self, subject: RegionId, other: RegionId) -> PositionMask {
+        self.topology.overlap_positions(subject, other)
+    }
+
+    #[must_use]
+    pub fn cell_region_index(&self, cell: CellId, type_index: usize) -> Option<u8> {
+        self.topology.cell_region_index(cell, type_index)
+    }
+
+    #[must_use]
+    pub fn cell_position_in_region(&self, cell: CellId, type_index: usize) -> Option<u8> {
+        self.topology.cell_position_in_region(cell, type_index)
+    }
+
+    #[must_use]
+    pub fn visible_peers(&self, cell: CellId) -> &[u8] {
+        self.topology.visible_peers(cell)
+    }
+
+    #[must_use]
+    pub fn visible_mask(&self, cell: CellId) -> CellMask {
+        self.topology.visible_mask(cell)
+    }
+
+    #[must_use]
     pub const fn value(&self, cell: CellId) -> u8 {
         self.values[cell.index()]
     }
@@ -252,6 +307,14 @@ impl Grid {
             };
         }
         self.scan_region_candidate_positions(region, digit)
+    }
+
+    #[must_use]
+    pub fn empty_cell_count(&self, region: RegionId) -> usize {
+        self.region_cells(region)
+            .iter()
+            .filter(|&&raw_cell| self.value(CellId::new(raw_cell).expect("region cell")) == 0)
+            .count()
     }
 
     #[must_use]

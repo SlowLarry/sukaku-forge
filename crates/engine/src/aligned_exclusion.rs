@@ -1,5 +1,5 @@
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovalsBuilder, CellId, CellMask, ConstraintTopology, Digit, Grid,
+    CandidateMask, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState,
     se121_classic_peers,
 };
 
@@ -19,17 +19,20 @@ const DUPLICATE_VALUE: i8 = -1;
 /// the observable order of Java's retained excluder list without maintaining
 /// its 81-by-81 byte workspace.
 #[must_use]
-pub fn find_aligned_pair_exclusion(grid: &Grid) -> Option<Inference> {
+pub fn find_aligned_pair_exclusion(grid: &impl GridState) -> Option<Inference> {
     find_aligned_pair_exclusion_with_order(grid, false)
 }
 
 /// Find an Aligned Pair Exclusion in SE 1.2.1 peer insertion order.
 #[must_use]
-pub(crate) fn find_aligned_pair_exclusion_se121(grid: &Grid) -> Option<Inference> {
+pub(crate) fn find_aligned_pair_exclusion_se121(grid: &impl GridState) -> Option<Inference> {
     find_aligned_pair_exclusion_with_order(grid, true)
 }
 
-fn find_aligned_pair_exclusion_with_order(grid: &Grid, se121_order: bool) -> Option<Inference> {
+fn find_aligned_pair_exclusion_with_order(
+    grid: &impl GridState,
+    se121_order: bool,
+) -> Option<Inference> {
     let mut first = None;
     visit_aligned_pair_exclusions(grid, se121_order, &mut |inference| {
         first = Some(inference);
@@ -40,7 +43,7 @@ fn find_aligned_pair_exclusion_with_order(grid: &Grid, se121_order: bool) -> Opt
 
 /// Collect every Java-ordered Aligned Pair Exclusion inference.
 #[must_use]
-pub fn collect_aligned_pair_exclusions(grid: &Grid) -> Vec<Inference> {
+pub fn collect_aligned_pair_exclusions(grid: &impl GridState) -> Vec<Inference> {
     let mut keys = Vec::new();
     let mut inferences = Vec::new();
     visit_aligned_pair_exclusions(grid, false, &mut |inference| {
@@ -55,7 +58,7 @@ pub fn collect_aligned_pair_exclusions(grid: &Grid) -> Vec<Inference> {
 }
 
 fn visit_aligned_pair_exclusions(
-    grid: &Grid,
+    grid: &impl GridState,
     se121_order: bool,
     emit: &mut dyn FnMut(Inference) -> bool,
 ) {
@@ -77,7 +80,7 @@ fn visit_aligned_pair_exclusions(
         if grid.candidates(base_cell).count() < 2 {
             continue;
         }
-        let visible = grid.topology().visible_mask(base_cell);
+        let visible = grid.visible_mask(base_cell);
         if visible.intersect(naked_singles).is_empty()
             && !visible.intersect(bivalue_cells).is_empty()
         {
@@ -106,17 +109,20 @@ fn visit_aligned_pair_exclusions(
 /// This avoids both the Java workspace's 81-by-81 byte table and allocation on
 /// unsuccessful base sets without changing any observable traversal order.
 #[must_use]
-pub fn find_aligned_triplet_exclusion(grid: &Grid) -> Option<Inference> {
+pub fn find_aligned_triplet_exclusion(grid: &impl GridState) -> Option<Inference> {
     find_aligned_triplet_exclusion_with_order(grid, false)
 }
 
 /// Find an Aligned Triplet Exclusion in SE 1.2.1 peer insertion order.
 #[must_use]
-pub(crate) fn find_aligned_triplet_exclusion_se121(grid: &Grid) -> Option<Inference> {
+pub(crate) fn find_aligned_triplet_exclusion_se121(grid: &impl GridState) -> Option<Inference> {
     find_aligned_triplet_exclusion_with_order(grid, true)
 }
 
-fn find_aligned_triplet_exclusion_with_order(grid: &Grid, se121_order: bool) -> Option<Inference> {
+fn find_aligned_triplet_exclusion_with_order(
+    grid: &impl GridState,
+    se121_order: bool,
+) -> Option<Inference> {
     let mut first = None;
     visit_aligned_triplet_exclusions(grid, se121_order, &mut |inference| {
         first = Some(inference);
@@ -127,7 +133,7 @@ fn find_aligned_triplet_exclusion_with_order(grid: &Grid, se121_order: bool) -> 
 
 /// Collect every Java-ordered Aligned Triplet Exclusion inference.
 #[must_use]
-pub fn collect_aligned_triplet_exclusions(grid: &Grid) -> Vec<Inference> {
+pub fn collect_aligned_triplet_exclusions(grid: &impl GridState) -> Vec<Inference> {
     let mut keys = Vec::new();
     let mut inferences = Vec::new();
     visit_aligned_triplet_exclusions(grid, false, &mut |inference| {
@@ -175,11 +181,10 @@ fn aligned_exclusion_equality_key(inference: &Inference) -> AlignedExclusionEqua
 }
 
 fn visit_aligned_triplet_exclusions(
-    grid: &Grid,
+    grid: &impl GridState,
     se121_order: bool,
     emit: &mut dyn FnMut(Inference) -> bool,
 ) {
-    let topology = grid.topology();
     let mut excluder_masks = [CellMask::EMPTY; CellId::COUNT];
     let mut candidate_bases = CellMask::EMPTY;
     let mut candidate_cells = [0_u8; CellId::COUNT];
@@ -192,7 +197,7 @@ fn visit_aligned_triplet_exclusions(
         }
 
         let mut has_naked_single = false;
-        for &raw_peer in ordered_peers(topology, base, se121_order) {
+        for &raw_peer in ordered_peers(grid, base, se121_order) {
             let peer = cell(raw_peer);
             match grid.candidates(peer).count() {
                 1 => has_naked_single = true,
@@ -222,7 +227,7 @@ fn visit_aligned_triplet_exclusions(
 
             for source in [first_base, second_base] {
                 let source_excluders = excluder_masks[usize::from(source.raw())];
-                for &raw_peer in ordered_peers(topology, source, se121_order) {
+                for &raw_peer in ordered_peers(grid, source, se121_order) {
                     let peer = cell(raw_peer);
                     if peer != first_base
                         && peer != second_base
@@ -253,18 +258,17 @@ fn visit_aligned_triplet_exclusions(
 }
 
 fn evaluate_triplet(
-    grid: &Grid,
+    grid: &impl GridState,
     bases: [CellId; 3],
     excluder_masks: &[CellMask; CellId::COUNT],
     se121_order: bool,
 ) -> Option<Inference> {
-    let topology = grid.topology();
     let common_mask = excluder_masks[usize::from(bases[0].raw())]
         .intersect(excluder_masks[usize::from(bases[1].raw())])
         .intersect(excluder_masks[usize::from(bases[2].raw())]);
     let mut common_excluders = [0_u8; CellId::COUNT];
     let mut common_count = 0_usize;
-    for &raw_peer in ordered_peers(topology, bases[0], se121_order) {
+    for &raw_peer in ordered_peers(grid, bases[0], se121_order) {
         if common_mask.contains(cell(raw_peer)) {
             common_excluders[common_count] = raw_peer;
             common_count += 1;
@@ -276,13 +280,13 @@ fn evaluate_triplet(
 
     let values = bases.map(|base| grid.candidates(base));
     let mut visible_pairs = 0_u8;
-    if topology.visible_mask(bases[0]).contains(bases[1]) {
+    if grid.visible_mask(bases[0]).contains(bases[1]) {
         visible_pairs |= 0b001;
     }
-    if topology.visible_mask(bases[0]).contains(bases[2]) {
+    if grid.visible_mask(bases[0]).contains(bases[2]) {
         visible_pairs |= 0b010;
     }
-    if topology.visible_mask(bases[1]).contains(bases[2]) {
+    if grid.visible_mask(bases[1]).contains(bases[2]) {
         visible_pairs |= 0b100;
     }
 
@@ -361,7 +365,7 @@ fn evaluate_triplet(
 }
 
 fn triplet_locking_code(
-    grid: &Grid,
+    grid: &impl GridState,
     digits: [Digit; 3],
     visible_pairs: u8,
     common_excluders: &[u8],
@@ -391,7 +395,7 @@ fn triplet_locking_code(
 }
 
 fn evaluate_pair(
-    grid: &Grid,
+    grid: &impl GridState,
     bases: [CellId; 2],
     bivalue_cells: CellMask,
     se121_order: bool,
@@ -399,11 +403,10 @@ fn evaluate_pair(
     let mut common_excluders = [0_u8; CellId::COUNT];
     let mut common_count = 0_usize;
     let common_mask = grid
-        .topology()
         .visible_mask(bases[0])
-        .intersect(grid.topology().visible_mask(bases[1]))
+        .intersect(grid.visible_mask(bases[1]))
         .intersect(bivalue_cells);
-    for &raw_peer in ordered_peers(grid.topology(), bases[0], se121_order) {
+    for &raw_peer in ordered_peers(grid, bases[0], se121_order) {
         let peer = cell(raw_peer);
         if common_mask.contains(peer) {
             common_excluders[common_count] = raw_peer;
@@ -415,7 +418,7 @@ fn evaluate_pair(
     }
 
     let values = [grid.candidates(bases[0]), grid.candidates(bases[1])];
-    let bases_are_visible = grid.topology().visible_mask(bases[0]).contains(bases[1]);
+    let bases_are_visible = grid.visible_mask(bases[0]).contains(bases[1]);
     let mut locking_cache = [UNCOMPUTED; 1 << 10];
     let mut allowed = [CandidateMask::EMPTY; 2];
     let mut remaining = values[0].count() + values[1].count();
@@ -489,7 +492,7 @@ fn evaluate_pair(
 }
 
 fn locking_code(
-    grid: &Grid,
+    grid: &impl GridState,
     digits: [Digit; 2],
     bases_are_visible: bool,
     common_excluders: &[u8],
@@ -516,11 +519,11 @@ fn cell(raw: u8) -> CellId {
     CellId::new(raw).expect("cell index")
 }
 
-fn ordered_peers(topology: &ConstraintTopology, cell: CellId, se121_order: bool) -> &[u8] {
+fn ordered_peers(grid: &impl GridState, cell: CellId, se121_order: bool) -> &[u8] {
     if se121_order {
         se121_classic_peers(cell)
     } else {
-        topology.visible_peers(cell)
+        grid.visible_peers(cell)
     }
 }
 

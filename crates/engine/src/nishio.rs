@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 
-use sukaku_forge_core::{CandidateMask, CandidateRemovalsBuilder, CellId, Digit, Grid, RegionId};
+use sukaku_forge_core::{
+    CandidateMask, CandidateRemovalsBuilder, CellId, Digit, GridState, RegionId,
+};
 
 use crate::forcing_chains::{
     Implications, KEY_COUNT, active_region_types, decode_candidate, is_on, potential_key,
@@ -159,7 +161,12 @@ impl DynamicArena {
     }
 }
 
-fn nishio_chain_cause(grid: &Grid, source_key: u16, target_key: u16, cause: OnCause) -> ChainCause {
+fn nishio_chain_cause(
+    grid: &impl GridState,
+    source_key: u16,
+    target_key: u16,
+    cause: OnCause,
+) -> ChainCause {
     let (source_cell, source_digit) = decode_candidate(source_key);
     let (target_cell, target_digit) = decode_candidate(target_key);
     match cause {
@@ -167,7 +174,6 @@ fn nishio_chain_cause(grid: &Grid, source_key: u16, target_key: u16, cause: OnCa
         OnCause::HiddenRegion(type_index) => {
             debug_assert_eq!(source_digit, target_digit);
             let region_index = grid
-                .topology()
                 .cell_region_index(target_cell, usize::from(type_index))
                 .expect("Nishio cause region contains target");
             ChainCause::Region(
@@ -268,7 +274,7 @@ impl DynamicState {
         debug_assert!(self.changed_cells.is_empty());
     }
 
-    fn remove(&mut self, grid: &mut Grid, key: u16, node: u32) {
+    fn remove(&mut self, grid: &mut impl GridState, key: u16, node: u32) {
         debug_assert!(!is_on(key));
         let (cell, digit) = decode_candidate(key);
         if !grid.candidates(cell).contains(digit) {
@@ -283,7 +289,7 @@ impl DynamicState {
         grid.remove_candidate(cell, digit);
     }
 
-    fn original_mask(&self, grid: &Grid, cell: CellId) -> CandidateMask {
+    fn original_mask(&self, grid: &impl GridState, cell: CellId) -> CandidateMask {
         if self.changed[cell.index()] {
             self.original_masks[cell.index()]
         } else {
@@ -295,7 +301,7 @@ impl DynamicState {
         self.removed_nodes[candidate_index(cell, digit)]
     }
 
-    fn restore(&mut self, grid: &mut Grid) {
+    fn restore(&mut self, grid: &mut impl GridState) {
         for &cell in &self.changed_cells {
             grid.set_candidates(cell, self.original_masks[cell.index()]);
             self.changed[cell.index()] = false;
@@ -364,7 +370,7 @@ impl DynamicChainWorkspace {
     /// Return Java's first contradictory ON/OFF terminal pair.
     fn contradiction(
         &mut self,
-        grid: &mut Grid,
+        grid: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         source_cell: CellId,
@@ -383,7 +389,7 @@ impl DynamicChainWorkspace {
 
     fn contradiction_with_proof(
         &mut self,
-        grid: &mut Grid,
+        grid: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         source_cell: CellId,
@@ -402,7 +408,7 @@ impl DynamicChainWorkspace {
 
     fn contradiction_impl<const CAPTURE_CAUSES: bool>(
         &mut self,
-        grid: &mut Grid,
+        grid: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         source_cell: CellId,
@@ -427,7 +433,7 @@ impl DynamicChainWorkspace {
 
     fn propagate<const CAPTURE_CAUSES: bool>(
         &mut self,
-        grid: &mut Grid,
+        grid: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
     ) -> Option<(u32, u32)> {
@@ -505,7 +511,7 @@ impl DynamicChainWorkspace {
 
     fn collect_strong_nodes<const CAPTURE_CAUSES: bool>(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         region_types: &[usize],
         parent: u32,
     ) {
@@ -513,16 +519,15 @@ impl DynamicChainWorkspace {
         let parent_key = self.arena.key(parent);
         let (source_cell, digit) = decode_candidate(parent_key);
         let generation = self.next_strong_generation();
-        let topology = grid.topology();
 
         for &type_index in region_types {
-            let Some(region_index) = topology.cell_region_index(source_cell, type_index) else {
+            let Some(region_index) = grid.cell_region_index(source_cell, type_index) else {
                 continue;
             };
             let region = RegionId::new(type_index as u8, region_index)
                 .expect("configured dynamic-chain region");
             let mut positions = grid.region_candidate_positions(region, digit);
-            let source_position = topology
+            let source_position = grid
                 .cell_position_in_region(source_cell, type_index)
                 .expect("dynamic-chain source position");
             positions.remove(source_position);
@@ -530,9 +535,8 @@ impl DynamicChainWorkspace {
                 continue;
             }
             let target_position = positions.single().expect("one conjugate position");
-            let target_cell =
-                CellId::new(topology.region_cells(region)[usize::from(target_position)])
-                    .expect("dynamic-chain conjugate cell");
+            let target_cell = CellId::new(grid.region_cells(region)[usize::from(target_position)])
+                .expect("dynamic-chain conjugate cell");
             if self.strong_cell_stamps[target_cell.index()] == generation {
                 continue;
             }
@@ -542,7 +546,7 @@ impl DynamicChainWorkspace {
             let target =
                 self.arena
                     .child::<CAPTURE_CAUSES>(target_key, parent, ChainCause::Region(region));
-            for &raw_cell in topology.region_cells(region) {
+            for &raw_cell in grid.region_cells(region) {
                 let cell = CellId::new(raw_cell).expect("dynamic-chain region cell");
                 if self.state.original_mask(grid, cell).contains(digit)
                     && !grid.candidates(cell).contains(digit)
@@ -633,7 +637,7 @@ fn ranked_nishio(
 
 /// Find Java's first ranked Nishio contradiction forcing chain.
 #[must_use]
-pub fn find_nishio_forcing_chain(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_nishio_forcing_chain(grid: &impl GridState, config: EngineConfig) -> Option<Inference> {
     let implications = Implications::weak_only(grid, config);
     let region_types = active_region_types(grid, config);
     let mut working = grid.clone();
@@ -685,7 +689,10 @@ pub fn find_nishio_forcing_chain(grid: &Grid, config: EngineConfig) -> Option<In
 /// presentation DAGs.  Use [`replay_nishio_forcing_chain_with_proof`] after a
 /// GUI row has been selected.
 #[must_use]
-pub fn collect_nishio_forcing_chains(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_nishio_forcing_chains(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Vec<Inference> {
     let implications = Implications::weak_only(grid, config);
     let region_types = active_region_types(grid, config);
     let mut working = grid.clone();
@@ -739,7 +746,7 @@ pub fn collect_nishio_forcing_chains(grid: &Grid, config: EngineConfig) -> Vec<I
 /// that one assumption to copy the target-ON and target-OFF ancestor DAGs.
 #[must_use]
 pub fn find_nishio_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<NishioForcingChainWithProof> {
     let implications = Implications::weak_only(grid, config);
@@ -817,7 +824,7 @@ pub fn find_nishio_forcing_chain_with_proof(
 /// Returns `None` for a stale inference or one produced by another family.
 #[must_use]
 pub fn replay_nishio_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> Option<NishioForcingChainWithProof> {
@@ -871,7 +878,7 @@ pub fn replay_nishio_forcing_chain_with_proof(
 /// all-hints session.
 #[must_use]
 pub fn replay_nishio_forcing_chain_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> SelectedChainProof {

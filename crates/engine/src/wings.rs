@@ -1,5 +1,5 @@
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovalsBuilder, CellId, Grid, se121_classic_peers,
+    CandidateMask, CandidateRemovalsBuilder, CellId, GridState, se121_classic_peers,
 };
 
 use crate::{Evidence, Inference, Rating, Technique};
@@ -11,17 +11,17 @@ use crate::{Evidence, Inference, Rating, Technique};
 /// bit-mask iteration would not be equivalent here. Victims, on the other
 /// hand, come from Java's `CellSet` and therefore use ascending cell order.
 #[must_use]
-pub fn find_wing(grid: &Grid, xyz: bool) -> Option<Inference> {
+pub fn find_wing(grid: &impl GridState, xyz: bool) -> Option<Inference> {
     find_wing_with_order(grid, xyz, false)
 }
 
 /// Find an XY-/XYZ-Wing in the block-row-column peer order of SE 1.2.1.
 #[must_use]
-pub(crate) fn find_wing_se121(grid: &Grid, xyz: bool) -> Option<Inference> {
+pub(crate) fn find_wing_se121(grid: &impl GridState, xyz: bool) -> Option<Inference> {
     find_wing_with_order(grid, xyz, true)
 }
 
-fn find_wing_with_order(grid: &Grid, xyz: bool, se121_order: bool) -> Option<Inference> {
+fn find_wing_with_order(grid: &impl GridState, xyz: bool, se121_order: bool) -> Option<Inference> {
     let mut first = None;
     visit_wings(grid, xyz, se121_order, &mut |inference| {
         first = Some(inference);
@@ -32,7 +32,7 @@ fn find_wing_with_order(grid: &Grid, xyz: bool, se121_order: bool) -> Option<Inf
 
 /// Collect every Java-compatible XY-Wing or XYZ-Wing in discovery order.
 #[must_use]
-pub fn collect_wings(grid: &Grid, xyz: bool) -> Vec<Inference> {
+pub fn collect_wings(grid: &impl GridState, xyz: bool) -> Vec<Inference> {
     let mut keys = Vec::new();
     let mut inferences = Vec::new();
     visit_wings(grid, xyz, false, &mut |inference| {
@@ -72,7 +72,12 @@ fn wing_equality_key(inference: &Inference) -> (bool, u8, u8, u8, u8) {
     )
 }
 
-fn visit_wings(grid: &Grid, xyz: bool, se121_order: bool, emit: &mut dyn FnMut(Inference) -> bool) {
+fn visit_wings(
+    grid: &impl GridState,
+    xyz: bool,
+    se121_order: bool,
+    emit: &mut dyn FnMut(Inference) -> bool,
+) {
     let pivot_cardinality = if xyz { 3 } else { 2 };
     for raw_pivot in 0_u8..81 {
         let pivot = cell(raw_pivot);
@@ -84,7 +89,7 @@ fn visit_wings(grid: &Grid, xyz: bool, se121_order: bool, emit: &mut dyn FnMut(I
         let peers: &[u8] = if se121_order {
             se121_classic_peers(pivot)
         } else {
-            grid.topology().visible_peers(pivot)
+            grid.visible_peers(pivot)
         };
         for &raw_xz in peers {
             let xz = cell(raw_xz);
@@ -111,12 +116,9 @@ fn visit_wings(grid: &Grid, xyz: bool, se121_order: bool, emit: &mut dyn FnMut(I
                     continue;
                 };
 
-                let mut victims = grid
-                    .topology()
-                    .visible_mask(xz)
-                    .intersect(grid.topology().visible_mask(yz));
+                let mut victims = grid.visible_mask(xz).intersect(grid.visible_mask(yz));
                 if xyz {
-                    victims = victims.intersect(grid.topology().visible_mask(pivot));
+                    victims = victims.intersect(grid.visible_mask(pivot));
                 }
                 victims.remove(pivot);
                 victims.remove(xz);

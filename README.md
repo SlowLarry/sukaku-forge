@@ -47,7 +47,7 @@ Unique Loops and BUG are disabled by default because they assume a unique
 solution. Add `--allow-uniqueness` only for puzzles known to have one.
 
 The focused path removes GUI and presentation work, freezes the Classic
-producer schedule, reuses topology and chain-search storage, and rejects
+producer schedule, uses compile-time Classic geometry, reuses chain-search storage, and rejects
 provably impossible inner forcing-chain roots before the original ordered
 search. On one pinned Xeon 8370C core, the native 0.5.0 binary completed the
 protected 11.8 benchmark in 33.57 seconds; the exact released
@@ -71,6 +71,15 @@ phase added about `0.3%` on 9.8 and `1.6%` on 10.5. End to end, the final 0.6.0
 native build reduced the hardest-ten same-core batch from 121.453 to 102.688
 seconds (`15.4%`) with identical ratings; the pre-bump protected 11.8 one-shot
 fell from 32.891 to 28.949 seconds (`12.0%`) and still emitted `11.8/1.2/1.2`.
+
+The subsequent static-Classic pass was measured against clean `main` at
+`a485cb2`, using the same Rust 1.97.1 native profile and pinned Xeon 8370C CPU.
+Across three hardest-ten batches, the median fell from 108.328 to 92.779
+seconds (`14.4%`), with identical ER/EP/ED output. Fresh-process medians fell
+from 0.824 to 0.642 seconds (`22.1%`) on the 9.8 case and from 2.523 to 2.113
+seconds (`16.3%`) on AI Escargot 10.5. The separately gated protected 11.8
+one-shot fell from 33.136 to 27.026 seconds (`18.4%`) and retained
+`11.8/1.2/1.2`.
 
 See the [Classic-rater documentation](docs/CLASSIC_RATER.md) for the precise
 correctness policy, optimized build profiles, batch formatting, oracle pin,

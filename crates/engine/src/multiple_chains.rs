@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, Grid,
+    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState,
     PositionMask, REGION_TYPE_COUNT, RegionId, VariantConfig,
 };
 
@@ -72,7 +72,7 @@ std::thread_local! {
 struct GridStateKey([u16; 81]);
 
 impl GridStateKey {
-    fn new(grid: &Grid) -> Self {
+    fn new(grid: &impl GridState) -> Self {
         Self(std::array::from_fn(|index| {
             let cell = CellId::new(u8::try_from(index).expect("grid-state cell index"))
                 .expect("grid-state cell");
@@ -117,17 +117,17 @@ impl InnerChainCache {
         self.nested_three.clear();
     }
 
-    fn forcing(&mut self, grid: &Grid, config: EngineConfig) -> Arc<[NestedHint]> {
+    fn forcing(&mut self, grid: &impl GridState, config: EngineConfig) -> Arc<[NestedHint]> {
         self.forcing_impl(grid, config, false)
     }
 
-    fn forcing_se121(&mut self, grid: &Grid, config: EngineConfig) -> Arc<[NestedHint]> {
+    fn forcing_se121(&mut self, grid: &impl GridState, config: EngineConfig) -> Arc<[NestedHint]> {
         self.forcing_impl(grid, config, true)
     }
 
     fn forcing_impl(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         config: EngineConfig,
         use_root_prefilter: bool,
     ) -> Arc<[NestedHint]> {
@@ -160,7 +160,7 @@ impl InnerChainCache {
         hints
     }
 
-    fn multiple(&mut self, grid: &Grid, config: EngineConfig) -> Arc<[NestedHint]> {
+    fn multiple(&mut self, grid: &impl GridState, config: EngineConfig) -> Arc<[NestedHint]> {
         let key = GridStateKey::new(grid);
         if let Some(hints) = self.multiple.get(&key) {
             return Arc::clone(hints);
@@ -170,7 +170,12 @@ impl InnerChainCache {
         hints
     }
 
-    fn multi(&mut self, grid: &Grid, config: EngineConfig, mode: MultiMode) -> CachedInnerResult {
+    fn multi(
+        &mut self,
+        grid: &impl GridState,
+        config: EngineConfig,
+        mode: MultiMode,
+    ) -> CachedInnerResult {
         let cache = match mode {
             MultiMode::Dynamic => &mut self.dynamic,
             MultiMode::DynamicPlus => &mut self.dynamic_plus,
@@ -294,10 +299,14 @@ impl MultiMode {
 /// engine. Its proof relies on corrected SE121 stopping on newly added OFFs,
 /// monotone candidate removal, the four-family FCPlus=0 schedule, and classic
 /// row/column/block geometry.
-fn uses_se121_delta_advanced_scan(grid: &Grid, config: EngineConfig, mode: MultiMode) -> bool {
+fn uses_se121_delta_advanced_scan<G: GridState>(
+    grid: &G,
+    config: EngineConfig,
+    mode: MultiMode,
+) -> bool {
     if !mode.is_se121_search()
         || config.forcing_chain_plus != 0
-        || grid.topology().config() != VariantConfig::default()
+        || (!G::IS_STATIC_CLASSIC && grid.config() != VariantConfig::default())
     {
         return false;
     }
@@ -619,16 +628,16 @@ impl AdvancedDelta {
         self.all_cells.is_empty()
     }
 
-    fn affects_region(&self, grid: &Grid, region: RegionId) -> bool {
+    fn affects_region(&self, grid: &impl GridState, region: RegionId) -> bool {
         !self
             .all_cells
-            .intersect(grid.topology().region_mask(region))
+            .intersect(grid.region_mask(region))
             .is_empty()
     }
 
-    fn affects_region_digit(&self, grid: &Grid, region: RegionId, digit: Digit) -> bool {
+    fn affects_region_digit(&self, grid: &impl GridState, region: RegionId, digit: Digit) -> bool {
         !self.cells_by_digit[usize::from(digit.get())]
-            .intersect(grid.topology().region_mask(region))
+            .intersect(grid.region_mask(region))
             .is_empty()
     }
 }
@@ -669,7 +678,7 @@ impl DynamicState {
         }
     }
 
-    fn remove(&mut self, grid: &mut Grid, key: u16, node: u32) {
+    fn remove(&mut self, grid: &mut impl GridState, key: u16, node: u32) {
         debug_assert!(!is_on(key));
         let (cell, digit) = decode_candidate(key);
         if !grid.candidates(cell).contains(digit) {
@@ -687,7 +696,7 @@ impl DynamicState {
         }
     }
 
-    fn original_mask(&self, grid: &Grid, cell: CellId) -> CandidateMask {
+    fn original_mask(&self, grid: &impl GridState, cell: CellId) -> CandidateMask {
         if self.changed[cell.index()] {
             self.original_masks[cell.index()]
         } else {
@@ -695,7 +704,7 @@ impl DynamicState {
         }
     }
 
-    fn removed_mask(&self, grid: &Grid, cell: CellId) -> CandidateMask {
+    fn removed_mask(&self, grid: &impl GridState, cell: CellId) -> CandidateMask {
         self.original_mask(grid, cell)
             .without(grid.candidates(cell))
     }
@@ -704,7 +713,7 @@ impl DynamicState {
         self.removed_nodes[candidate_index(cell, digit)]
     }
 
-    fn restore(&mut self, grid: &mut Grid) {
+    fn restore(&mut self, grid: &mut impl GridState) {
         for &cell in &self.changed_cells {
             grid.set_candidates(cell, self.original_masks[cell.index()]);
             self.changed[cell.index()] = false;
@@ -830,7 +839,7 @@ impl Branch {
     #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
-        working: &mut Grid,
+        working: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         state: &mut DynamicState,
@@ -858,7 +867,7 @@ impl Branch {
     #[allow(clippy::too_many_arguments)]
     fn run_with_proof(
         &mut self,
-        working: &mut Grid,
+        working: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         state: &mut DynamicState,
@@ -886,7 +895,7 @@ impl Branch {
     #[allow(clippy::too_many_arguments)]
     fn run_impl<const CAPTURE_CAUSES: bool>(
         &mut self,
-        working: &mut Grid,
+        working: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         state: &mut DynamicState,
@@ -925,7 +934,7 @@ impl Branch {
     #[allow(clippy::too_many_arguments)]
     fn propagate<const CAPTURE_CAUSES: bool>(
         &mut self,
-        grid: &mut Grid,
+        grid: &mut impl GridState,
         implications: &Implications,
         region_types: &[usize],
         state: &mut DynamicState,
@@ -1004,7 +1013,7 @@ impl Branch {
 
     fn collect_weak_keys<const CAPTURE_CAUSES: bool>(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         implications: &Implications,
         mode: MultiMode,
         parent: u32,
@@ -1058,7 +1067,7 @@ impl Branch {
 
     fn collect_strong_nodes(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         implications: &Implications,
         region_types: &[usize],
         state: &DynamicState,
@@ -1111,15 +1120,14 @@ impl Branch {
             self.strong_generation = 1;
         }
         let generation = self.strong_generation;
-        let topology = grid.topology();
         for &type_index in region_types {
-            let Some(region_index) = topology.cell_region_index(source_cell, type_index) else {
+            let Some(region_index) = grid.cell_region_index(source_cell, type_index) else {
                 continue;
             };
             let region = RegionId::new(type_index as u8, region_index)
                 .expect("configured dynamic-chain region");
             let mut positions = grid.region_candidate_positions(region, source_digit);
-            let source_position = topology
+            let source_position = grid
                 .cell_position_in_region(source_cell, type_index)
                 .expect("dynamic-chain source position");
             positions.remove(source_position);
@@ -1127,9 +1135,8 @@ impl Branch {
                 continue;
             }
             let target_position = positions.single().expect("one conjugate position");
-            let target_cell =
-                CellId::new(topology.region_cells(region)[usize::from(target_position)])
-                    .expect("dynamic-chain conjugate cell");
+            let target_cell = CellId::new(grid.region_cells(region)[usize::from(target_position)])
+                .expect("dynamic-chain conjugate cell");
             if self.strong_cell_stamps[target_cell.index()] == generation {
                 continue;
             }
@@ -1140,7 +1147,7 @@ impl Branch {
                 parent,
                 OnCause::HiddenRegion(u8::try_from(type_index).expect("region type index")),
             );
-            for &raw_cell in topology.region_cells(region) {
+            for &raw_cell in grid.region_cells(region) {
                 let cell = CellId::new(raw_cell).expect("dynamic-chain region cell");
                 if state.original_mask(grid, cell).contains(source_digit)
                     && !grid.candidates(cell).contains(source_digit)
@@ -1174,7 +1181,13 @@ impl Branch {
             self.advanced_target_masks[cell.index()].union(digits);
     }
 
-    fn advanced_parent(&mut self, grid: &Grid, state: &DynamicState, cell: CellId, digit: Digit) {
+    fn advanced_parent(
+        &mut self,
+        grid: &impl GridState,
+        state: &DynamicState,
+        cell: CellId,
+        digit: Digit,
+    ) {
         if state.original_mask(grid, cell).contains(digit) && !grid.candidates(cell).contains(digit)
         {
             let node = state.removed_node(cell, digit);
@@ -1226,7 +1239,7 @@ impl Branch {
 
     fn commit_nested_chain_hint(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         hint: &NestedHint,
     ) -> AdvancedScan {
@@ -1257,7 +1270,7 @@ impl Branch {
 
     fn scan_nested_chain_hints(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         hints: &[NestedHint],
     ) -> AdvancedScan {
@@ -1272,7 +1285,7 @@ impl Branch {
 
     fn collect_advanced(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         inner_cache: &mut InnerChainCache,
         mode: MultiMode,
@@ -1361,7 +1374,7 @@ impl Branch {
 
     fn collect_level_one_advanced(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         config: EngineConfig,
         mode: MultiMode,
@@ -1464,42 +1477,39 @@ impl Branch {
         AdvancedScan::default()
     }
 
-    fn scan_locking(&mut self, grid: &Grid, state: &DynamicState) -> AdvancedScan {
-        if !grid.topology().config().blocks {
+    fn scan_locking(&mut self, grid: &impl GridState, state: &DynamicState) -> AdvancedScan {
+        if !grid.config().blocks {
             return AdvancedScan::default();
         }
         let mut family = AdvancedScan::default();
         for (primary_type, secondary_type) in [(0_usize, 2_usize), (0, 1), (2, 0), (1, 0)] {
             for raw_digit in 1_u8..=9 {
                 let digit = Digit::new(raw_digit).expect("digit loop");
-                for primary_index in 0..grid.topology().region_count(primary_type) {
+                for primary_index in 0..grid.region_count(primary_type) {
                     let primary = region_id(primary_type, primary_index);
                     let primary_positions = grid.region_candidate_positions(primary, digit);
                     if primary_positions.count() < 2 {
                         continue;
                     }
-                    for secondary_index in 0..grid.topology().region_count(secondary_type) {
+                    for secondary_index in 0..grid.region_count(secondary_type) {
                         let secondary = region_id(secondary_type, secondary_index);
-                        let overlap = grid.topology().overlap_positions(primary, secondary);
+                        let overlap = grid.overlap_positions(primary, secondary);
                         if overlap.is_empty() || !primary_positions.without(overlap).is_empty() {
                             continue;
                         }
                         self.clear_advanced_hint();
-                        for &raw_cell in grid.topology().region_cells(primary) {
+                        for &raw_cell in grid.region_cells(primary) {
                             let cell = cell_id(raw_cell);
                             let in_secondary = grid
-                                .topology()
                                 .cell_position_in_region(cell, secondary_type)
                                 .is_some_and(|position| {
-                                    grid.topology().region_cells(secondary)[usize::from(position)]
-                                        == raw_cell
+                                    grid.region_cells(secondary)[usize::from(position)] == raw_cell
                                 });
                             if !in_secondary {
                                 self.advanced_parent(grid, state, cell, digit);
                             }
                         }
-                        let secondary_overlap =
-                            grid.topology().overlap_positions(secondary, primary);
+                        let secondary_overlap = grid.overlap_positions(secondary, primary);
                         let targets = grid
                             .region_candidate_positions(secondary, digit)
                             .without(secondary_overlap);
@@ -1519,29 +1529,29 @@ impl Branch {
         family
     }
 
-    fn scan_locking_se121(&mut self, grid: &Grid, state: &DynamicState) -> AdvancedScan {
+    fn scan_locking_se121(&mut self, grid: &impl GridState, state: &DynamicState) -> AdvancedScan {
         self.scan_locking_se121_scoped(grid, state, None)
     }
 
     fn scan_locking_se121_scoped(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         delta: Option<&AdvancedDelta>,
     ) -> AdvancedScan {
         if delta.is_some_and(AdvancedDelta::is_empty) {
             return AdvancedScan::default();
         }
-        if !grid.topology().config().blocks {
+        if !grid.config().blocks {
             return AdvancedScan::default();
         }
         let mut family = AdvancedScan::default();
         for (primary_type, secondary_type) in [(0_usize, 2_usize), (0, 1), (2, 0), (1, 0)] {
-            for primary_index in 0..grid.topology().region_count(primary_type) {
+            for primary_index in 0..grid.region_count(primary_type) {
                 let primary = region_id(primary_type, primary_index);
-                for secondary_index in 0..grid.topology().region_count(secondary_type) {
+                for secondary_index in 0..grid.region_count(secondary_type) {
                     let secondary = region_id(secondary_type, secondary_index);
-                    let overlap = grid.topology().overlap_positions(primary, secondary);
+                    let overlap = grid.overlap_positions(primary, secondary);
                     if overlap.is_empty() {
                         continue;
                     }
@@ -1560,21 +1570,18 @@ impl Branch {
                             continue;
                         }
                         self.clear_advanced_hint();
-                        for &raw_cell in grid.topology().region_cells(primary) {
+                        for &raw_cell in grid.region_cells(primary) {
                             let cell = cell_id(raw_cell);
                             let in_secondary = grid
-                                .topology()
                                 .cell_position_in_region(cell, secondary_type)
                                 .is_some_and(|position| {
-                                    grid.topology().region_cells(secondary)[usize::from(position)]
-                                        == raw_cell
+                                    grid.region_cells(secondary)[usize::from(position)] == raw_cell
                                 });
                             if !in_secondary {
                                 self.advanced_parent(grid, state, cell, digit);
                             }
                         }
-                        let secondary_overlap =
-                            grid.topology().overlap_positions(secondary, primary);
+                        let secondary_overlap = grid.overlap_positions(secondary, primary);
                         let targets = grid
                             .region_candidate_positions(secondary, digit)
                             .without(secondary_overlap);
@@ -1596,14 +1603,14 @@ impl Branch {
 
     fn scan_generalized_intersections(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
     ) -> AdvancedScan {
         let mut family = AdvancedScan::default();
         for type_index in generalized_family_order(grid) {
             for raw_digit in 1_u8..=9 {
                 let digit = Digit::new(raw_digit).expect("digit loop");
-                for region_index in 0..grid.topology().region_count(type_index) {
+                for region_index in 0..grid.region_count(type_index) {
                     let region = region_id(type_index, region_index);
                     let positions = grid.region_candidate_positions(region, digit);
                     if !(2..=6).contains(&positions.count()) {
@@ -1611,12 +1618,10 @@ impl Branch {
                     }
                     let mut iter = positions.iter();
                     let first = region_cell(grid, region, iter.next().expect("two positions"));
-                    let mut victims = grid.topology().visible_mask(first);
+                    let mut victims = grid.visible_mask(first);
                     for position in iter {
-                        victims = victims.intersect(
-                            grid.topology()
-                                .visible_mask(region_cell(grid, region, position)),
-                        );
+                        victims = victims
+                            .intersect(grid.visible_mask(region_cell(grid, region, position)));
                     }
                     victims = victims.intersect(grid.candidate_cells(digit));
                     for position in positions.iter() {
@@ -1627,7 +1632,7 @@ impl Branch {
                     }
 
                     self.clear_advanced_hint();
-                    for &raw_cell in grid.topology().region_cells(region) {
+                    for &raw_cell in grid.region_cells(region) {
                         self.advanced_parent(grid, state, cell_id(raw_cell), digit);
                     }
                     for cell in victims.iter() {
@@ -1644,7 +1649,7 @@ impl Branch {
 
     fn scan_hidden_sets(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         config: EngineConfig,
         degree: u8,
@@ -1654,7 +1659,7 @@ impl Branch {
 
     fn scan_hidden_sets_scoped(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         config: EngineConfig,
         degree: u8,
@@ -1665,7 +1670,7 @@ impl Branch {
         }
         let mut family = AdvancedScan::default();
         for type_index in extended_family_order(grid, config) {
-            for region_index in 0..grid.topology().region_count(type_index) {
+            for region_index in 0..grid.region_count(type_index) {
                 let region = region_id(type_index, region_index);
                 if delta.is_some_and(|delta| !delta.affects_region(grid, region)) {
                     continue;
@@ -1710,7 +1715,7 @@ impl Branch {
 
     fn scan_naked_sets(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         config: EngineConfig,
         generalized: bool,
@@ -1721,7 +1726,7 @@ impl Branch {
 
     fn scan_naked_sets_scoped(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         config: EngineConfig,
         generalized: bool,
@@ -1738,7 +1743,7 @@ impl Branch {
             naked_family_order(grid)
         };
         for type_index in families {
-            for region_index in 0..grid.topology().region_count(type_index) {
+            for region_index in 0..grid.region_count(type_index) {
                 let region = region_id(type_index, region_index);
                 if delta.is_some_and(|delta| !delta.affects_region(grid, region)) {
                     continue;
@@ -1776,13 +1781,10 @@ impl Branch {
                                     .contains(digit)
                             });
                             let first = supports.next().expect("pair digit support");
-                            let mut victims = grid
-                                .topology()
-                                .visible_mask(region_cell(grid, region, first));
+                            let mut victims = grid.visible_mask(region_cell(grid, region, first));
                             for position in supports {
                                 victims = victims.intersect(
-                                    grid.topology()
-                                        .visible_mask(region_cell(grid, region, position)),
+                                    grid.visible_mask(region_cell(grid, region, position)),
                                 );
                             }
                             victims = victims
@@ -1807,13 +1809,18 @@ impl Branch {
         family
     }
 
-    fn scan_fish(&mut self, grid: &Grid, state: &DynamicState, degree: u8) -> AdvancedScan {
+    fn scan_fish(
+        &mut self,
+        grid: &impl GridState,
+        state: &DynamicState,
+        degree: u8,
+    ) -> AdvancedScan {
         self.scan_fish_scoped(grid, state, degree, None)
     }
 
     fn scan_fish_scoped(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         degree: u8,
         delta: Option<&AdvancedDelta>,
@@ -1867,9 +1874,7 @@ impl Branch {
                     self.clear_advanced_hint();
                     for base_index in bases.iter() {
                         let base = region_id(base_type, usize::from(base_index));
-                        for (position, &raw_cell) in
-                            grid.topology().region_cells(base).iter().enumerate()
-                        {
+                        for (position, &raw_cell) in grid.region_cells(base).iter().enumerate() {
                             if !covers.contains(position as u8) {
                                 self.advanced_parent(grid, state, cell_id(raw_cell), digit);
                             }
@@ -1894,7 +1899,12 @@ impl Branch {
         family
     }
 
-    fn scan_xy_wings(&mut self, grid: &Grid, state: &DynamicState, xyz: bool) -> AdvancedScan {
+    fn scan_xy_wings(
+        &mut self,
+        grid: &impl GridState,
+        state: &DynamicState,
+        xyz: bool,
+    ) -> AdvancedScan {
         let target_cardinality = if xyz { 3 } else { 2 };
         let mut family = AdvancedScan::default();
         for raw_pivot in 0_u8..81 {
@@ -1903,7 +1913,7 @@ impl Branch {
             if pivot_values.count() != target_cardinality {
                 continue;
             }
-            let peers = grid.topology().visible_peers(pivot);
+            let peers = grid.visible_peers(pivot);
             for &raw_xz in peers {
                 let xz = cell_id(raw_xz);
                 let xz_values = grid.candidates(xz);
@@ -1927,12 +1937,9 @@ impl Branch {
                     let Some(digit) = xz_values.intersect(yz_values).single() else {
                         continue;
                     };
-                    let mut victims = grid
-                        .topology()
-                        .visible_mask(xz)
-                        .intersect(grid.topology().visible_mask(yz));
+                    let mut victims = grid.visible_mask(xz).intersect(grid.visible_mask(yz));
                     if xyz {
-                        victims = victims.intersect(grid.topology().visible_mask(pivot));
+                        victims = victims.intersect(grid.visible_mask(pivot));
                     }
                     victims.remove(pivot);
                     victims.remove(xz);
@@ -1965,7 +1972,7 @@ impl Branch {
 
     fn scan_alphabet_wings(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         state: &DynamicState,
         degree: u8,
     ) -> AdvancedScan {
@@ -2020,7 +2027,7 @@ impl Branch {
 }
 
 fn first_broken_fcplus_two_family(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<LegacyFcPlusBoundary> {
     if find_aligned_triplet_exclusion(grid).is_some() {
@@ -2067,14 +2074,14 @@ impl MultiWorkspace {
 /// Scratch retained only while rating one puzzle with the dedicated SE121
 /// headless path. General engine and presentation searches deliberately keep
 /// their isolated workspaces.
-pub(crate) struct Se121ChainSession {
+pub(crate) struct Se121ChainSession<G: GridState> {
     workspace: MultiWorkspace,
-    working: Option<Grid>,
+    working: Option<G>,
     inner_cache: InnerChainCache,
     config: Option<EngineConfig>,
 }
 
-impl Default for Se121ChainSession {
+impl<G: GridState> Default for Se121ChainSession<G> {
     fn default() -> Self {
         Self {
             workspace: MultiWorkspace::new(),
@@ -2107,7 +2114,7 @@ struct RankedMultiDraft {
 impl RankedMultiDraft {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        grid: &Grid,
+        grid: &impl GridState,
         mode: MultiMode,
         complexity: u32,
         sort_key: u8,
@@ -2143,7 +2150,7 @@ impl RankedMultiDraft {
         (self.complexity, self.sort_key) < (other.complexity, other.sort_key)
     }
 
-    fn materialize(self, grid: &Grid, mode: MultiMode) -> Inference {
+    fn materialize(self, grid: &impl GridState, mode: MultiMode) -> Inference {
         ranked_target(
             grid,
             mode,
@@ -2177,7 +2184,7 @@ impl MultiSink<'_> {
     #[allow(clippy::too_many_arguments)]
     fn offer(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         mode: MultiMode,
         flat_complexity: u16,
         sort_key: u8,
@@ -2255,7 +2262,10 @@ impl MultiSink<'_> {
 
 /// Find Java's first ranked static Multiple Forcing Chain.
 #[must_use]
-pub fn find_multiple_forcing_chain(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_multiple_forcing_chain(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Option<Inference> {
     find_multi_chain_checked(grid, config, MultiMode::Static)
         .expect("static multiple chains cannot reach an FCPlus boundary")
 }
@@ -2263,7 +2273,10 @@ pub fn find_multiple_forcing_chain(grid: &Grid, config: EngineConfig) -> Option<
 /// Collect all Java-ranked static Multiple Forcing Chains without retaining
 /// their branch proof graphs.
 #[must_use]
-pub fn collect_multiple_forcing_chains(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_multiple_forcing_chains(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Vec<Inference> {
     collect_multi_chain_summaries_checked(grid, config, MultiMode::Static)
         .expect("static multiple chains cannot reach an FCPlus boundary")
 }
@@ -2272,7 +2285,7 @@ pub fn collect_multiple_forcing_chains(grid: &Grid, config: EngineConfig) -> Vec
 /// selected outer branches into presentation proof views.
 #[must_use]
 pub fn find_multiple_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<MultipleForcingChainWithProof> {
     let inference = find_multiple_forcing_chain(grid, config)?;
@@ -2284,7 +2297,7 @@ pub fn find_multiple_forcing_chain_with_proof(
 /// Replay the outer branch views for any retained static MFC inference.
 #[must_use]
 pub fn replay_multiple_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> Option<MultipleForcingChainWithProof> {
@@ -2294,7 +2307,10 @@ pub fn replay_multiple_forcing_chain_with_proof(
 
 /// Find Java's first ranked level-0 Dynamic Forcing Chain.
 #[must_use]
-pub fn find_dynamic_forcing_chain(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_dynamic_forcing_chain(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Option<Inference> {
     find_multi_chain_checked(grid, config, MultiMode::Dynamic)
         .expect("level-zero dynamic chains cannot reach an FCPlus boundary")
 }
@@ -2302,7 +2318,10 @@ pub fn find_dynamic_forcing_chain(grid: &Grid, config: EngineConfig) -> Option<I
 /// Collect all Java-ranked level-zero Dynamic Forcing Chains without
 /// retaining their branch proof graphs.
 #[must_use]
-pub fn collect_dynamic_forcing_chains(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_dynamic_forcing_chains(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Vec<Inference> {
     collect_multi_chain_summaries_checked(grid, config, MultiMode::Dynamic)
         .expect("level-zero dynamic chains cannot reach an FCPlus boundary")
 }
@@ -2311,7 +2330,7 @@ pub fn collect_dynamic_forcing_chains(grid: &Grid, config: EngineConfig) -> Vec<
 /// its selected outer branches into presentation proof views.
 #[must_use]
 pub fn find_dynamic_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<MultipleForcingChainWithProof> {
     let inference = find_dynamic_forcing_chain(grid, config)?;
@@ -2323,7 +2342,7 @@ pub fn find_dynamic_forcing_chain_with_proof(
 /// Replay the outer branch views for any retained level-zero DFC inference.
 #[must_use]
 pub fn replay_dynamic_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> Option<MultipleForcingChainWithProof> {
@@ -2337,7 +2356,10 @@ pub fn replay_dynamic_forcing_chain_with_proof(
 /// interface. Call [`find_dynamic_forcing_chain_plus_checked`] when that
 /// setting is accepted from untrusted configuration.
 #[must_use]
-pub fn find_dynamic_forcing_chain_plus(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_dynamic_forcing_chain_plus(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Option<Inference> {
     find_dynamic_forcing_chain_plus_checked(grid, config)
         .expect("legacy Java FCPlus=2 boundary; use the checked DFC+ finder")
 }
@@ -2350,7 +2372,7 @@ pub fn find_dynamic_forcing_chain_plus(grid: &Grid, config: EngineConfig) -> Opt
 #[must_use]
 #[cfg(test)]
 pub(crate) fn find_se121_dynamic_forcing_chain_plus(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<Inference> {
     find_multi_chain_checked(grid, config, MultiMode::Se121DynamicPlus)
@@ -2366,10 +2388,10 @@ pub(crate) fn find_se121_dynamic_forcing_chain_plus(
 /// producer sees the same unchanged outer grid. Proof-bearing inner results
 /// stay producer-local; exact-state negative FCC results survive for one
 /// rating session without retaining proof graphs.
-pub(crate) fn find_se121_chain_tail_with_session(
-    grid: &Grid,
+pub(crate) fn find_se121_chain_tail_with_session<G: GridState>(
+    grid: &G,
     config: EngineConfig,
-    session: &mut Se121ChainSession,
+    session: &mut Se121ChainSession<G>,
 ) -> Option<Inference> {
     // The cache has a dedicated inner-FCC namespace, and one session belongs
     // to one puzzle. Explicitly invalidate it if an internal caller changes
@@ -2386,7 +2408,7 @@ pub(crate) fn find_se121_chain_tail_with_session(
             working.clone_from(grid);
             working
         }
-        None => session.working.insert(grid.clone()),
+        None => session.working.insert((*grid).clone()),
     };
 
     // Static MFC needs the full implication graph. Drop it before building
@@ -2444,7 +2466,7 @@ pub(crate) fn find_se121_chain_tail_with_session(
 
 /// Checked DFC+ entry point for Java's historically broken FCPlus=2 tail.
 pub fn find_dynamic_forcing_chain_plus_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Result<Option<Inference>, LegacyFcPlusBoundary> {
     find_multi_chain_checked(grid, config, MultiMode::DynamicPlus)
@@ -2453,7 +2475,7 @@ pub fn find_dynamic_forcing_chain_plus_checked(
 /// Checked all-hints DFC+ entry point for Java's historically broken
 /// FCPlus=2 tail.
 pub fn collect_dynamic_forcing_chain_plus_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Result<Vec<Inference>, LegacyFcPlusBoundary> {
     collect_multi_chain_summaries_checked(grid, config, MultiMode::DynamicPlus)
@@ -2463,7 +2485,7 @@ pub fn collect_dynamic_forcing_chain_plus_checked(
 /// only its selected outer branches into presentation proof views.
 #[must_use]
 pub fn find_dynamic_forcing_chain_plus_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Option<MultipleForcingChainWithProof> {
     find_dynamic_forcing_chain_plus_with_proof_checked(grid, config)
@@ -2473,7 +2495,7 @@ pub fn find_dynamic_forcing_chain_plus_with_proof(
 /// Checked presentation entry point for Java's historically broken FCPlus=2
 /// tail. Discovery and selected replay surface the same legacy boundary.
 pub fn find_dynamic_forcing_chain_plus_with_proof_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
 ) -> Result<Option<MultipleForcingChainWithProof>, LegacyFcPlusBoundary> {
     let Some(inference) = find_dynamic_forcing_chain_plus_checked(grid, config)? else {
@@ -2485,7 +2507,7 @@ pub fn find_dynamic_forcing_chain_plus_with_proof_checked(
 
 /// Checked lazy DFC+ proof replay for Java's FCPlus=2 boundary.
 pub fn replay_dynamic_forcing_chain_plus_with_proof_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> Result<Option<MultipleForcingChainWithProof>, LegacyFcPlusBoundary> {
@@ -2499,7 +2521,7 @@ pub fn replay_dynamic_forcing_chain_plus_with_proof_checked(
 /// may reach Java's broken parent-provider tail.
 #[must_use]
 pub fn find_nested_forcing_chain(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2511,7 +2533,7 @@ pub fn find_nested_forcing_chain(
 /// Checked nested-chain entry point; every nested level first consults the
 /// level-one advanced schedule and can therefore reach the FCPlus=2 boundary.
 pub fn find_nested_forcing_chain_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2530,7 +2552,7 @@ pub fn find_nested_forcing_chain_checked(
 
 /// Checked nested-chain all-hints entry point.
 pub fn collect_nested_forcing_chains_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2551,7 +2573,7 @@ pub fn collect_nested_forcing_chains_checked(
 /// outer DAG. Inner chaining deductions remain collapsed `Derived` edges.
 #[must_use]
 pub fn find_nested_forcing_chain_with_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2563,7 +2585,7 @@ pub fn find_nested_forcing_chain_with_proof(
 /// Checked nested presentation entry point with the exact producer level and
 /// level-four nesting cap required to replay the selected outer branches.
 pub fn find_nested_forcing_chain_with_proof_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2586,7 +2608,7 @@ pub fn find_nested_forcing_chain_with_proof_checked(
 
 /// Checked lazy proof replay for one exact nested-chain level and cap.
 pub fn replay_nested_forcing_chain_with_proof_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2606,7 +2628,7 @@ pub fn replay_nested_forcing_chain_with_proof_checked(
 }
 
 fn replay_multi_chain_with_proof_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     mode: MultiMode,
     inference: &Inference,
@@ -2630,7 +2652,7 @@ fn replay_multi_chain_with_proof_checked(
 /// Materialize only the selected proof for a retained static MFC inference.
 #[must_use]
 pub fn replay_multiple_forcing_chain_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> SelectedChainProof {
@@ -2644,7 +2666,7 @@ pub fn replay_multiple_forcing_chain_proof(
 /// inference.
 #[must_use]
 pub fn replay_dynamic_forcing_chain_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> SelectedChainProof {
@@ -2656,7 +2678,7 @@ pub fn replay_dynamic_forcing_chain_proof(
 
 /// Checked selected-proof replay for a retained DFC+ inference.
 pub fn replay_dynamic_forcing_chain_plus_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     inference: &Inference,
 ) -> Result<SelectedChainProof, LegacyFcPlusBoundary> {
@@ -2670,7 +2692,7 @@ pub fn replay_dynamic_forcing_chain_plus_proof(
 
 /// Checked selected-proof replay for a retained nested-chain inference.
 pub fn replay_nested_forcing_chain_proof_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     level: u8,
     nesting_limit: u8,
@@ -2691,7 +2713,7 @@ pub fn replay_nested_forcing_chain_proof_checked(
 #[allow(clippy::too_many_arguments)]
 fn run_selected_branch(
     branch: &mut Branch,
-    working: &mut Grid,
+    working: &mut impl GridState,
     implications: &Implications,
     region_types: &[usize],
     state: &mut DynamicState,
@@ -2717,7 +2739,7 @@ fn run_selected_branch(
 }
 
 fn replay_selected_multi_proof(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     mode: MultiMode,
     inference: &Inference,
@@ -2740,7 +2762,7 @@ fn replay_selected_multi_proof(
         Implications::weak_only(grid, config)
     };
     let region_types = active_region_types(grid, config);
-    let mut working = grid.clone();
+    let mut working = (*grid).clone();
     let mut workspace = MultiWorkspace::new();
     let mut inner_cache = InnerChainCache::default();
 
@@ -2899,7 +2921,7 @@ fn replay_selected_multi_proof(
         } => {
             let key = potential_key(target_cell, target_digit, target_on);
             let positions = grid.region_candidate_positions(source_region, source_digit);
-            let region_cells = grid.topology().region_cells(source_region);
+            let region_cells = grid.region_cells(source_region);
             let mut result = Vec::with_capacity(
                 usize::try_from(positions.count()).expect("region branch count"),
             );
@@ -2938,7 +2960,7 @@ fn replay_selected_multi_proof(
 }
 
 fn materialize_multi_view(
-    grid: &Grid,
+    grid: &impl GridState,
     arena: &Arena,
     terminal: u32,
     kind: ChainProofViewKind,
@@ -3000,13 +3022,12 @@ fn materialize_multi_view(
     ChainProofView::new(kind, nodes)
 }
 
-fn multi_chain_cause(grid: &Grid, arena: &Arena, node: u32, parent: u32) -> ChainCause {
+fn multi_chain_cause(grid: &impl GridState, arena: &Arena, node: u32, parent: u32) -> ChainCause {
     match arena.node(node).on_cause {
         OnCause::None => ChainCause::Derived,
         OnCause::HiddenRegion(type_index) => {
             let (cell, _) = decode_candidate(arena.key(node));
             let region_index = grid
-                .topology()
                 .cell_region_index(cell, usize::from(type_index))
                 .expect("multi-chain cause region contains its potential");
             ChainCause::Region(
@@ -3026,7 +3047,7 @@ fn multi_chain_cause(grid: &Grid, arena: &Arena, node: u32, parent: u32) -> Chai
 }
 
 fn find_multi_chain_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     mode: MultiMode,
 ) -> Result<Option<Inference>, LegacyFcPlusBoundary> {
@@ -3039,13 +3060,13 @@ fn find_multi_chain_checked(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn find_multi_chain_with_resources(
-    grid: &Grid,
+fn find_multi_chain_with_resources<G: GridState>(
+    grid: &G,
     config: EngineConfig,
     mode: MultiMode,
     implications: &Implications,
     region_types: &[usize],
-    working: &mut Grid,
+    working: &mut G,
     workspace: &mut MultiWorkspace,
     inner_cache: &mut InnerChainCache,
 ) -> Result<Option<Inference>, LegacyFcPlusBoundary> {
@@ -3068,7 +3089,7 @@ fn find_multi_chain_with_resources(
 }
 
 fn collect_multi_chain_summaries_checked(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     mode: MultiMode,
 ) -> Result<Vec<Inference>, LegacyFcPlusBoundary> {
@@ -3080,13 +3101,16 @@ fn collect_multi_chain_summaries_checked(
     Ok(result.finish())
 }
 
-pub(crate) fn collect_multiple_chain_proofs(grid: &Grid, config: EngineConfig) -> Vec<NestedHint> {
+pub(crate) fn collect_multiple_chain_proofs(
+    grid: &impl GridState,
+    config: EngineConfig,
+) -> Vec<NestedHint> {
     collect_multi_chain_proofs_for_mode(grid, config, MultiMode::Static)
         .expect("static multiple chains cannot reach an FCPlus boundary")
 }
 
 fn collect_multi_chain_proofs_for_mode(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     mode: MultiMode,
 ) -> Result<Vec<NestedHint>, LegacyFcPlusBoundary> {
@@ -3099,7 +3123,7 @@ fn collect_multi_chain_proofs_for_mode(
 }
 
 fn search_multi_chain(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     mode: MultiMode,
     sink: &mut MultiSink<'_>,
@@ -3110,7 +3134,7 @@ fn search_multi_chain(
         Implications::weak_only(grid, config)
     };
     let region_types = active_region_types(grid, config);
-    let mut working = grid.clone();
+    let mut working = (*grid).clone();
     let mut workspace = MultiWorkspace::new();
     let mut inner_cache = InnerChainCache::default();
 
@@ -3128,14 +3152,14 @@ fn search_multi_chain(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search_multi_chain_with_resources(
-    grid: &Grid,
+fn search_multi_chain_with_resources<G: GridState>(
+    grid: &G,
     config: EngineConfig,
     mode: MultiMode,
     sink: &mut MultiSink<'_>,
     implications: &Implications,
     region_types: &[usize],
-    working: &mut Grid,
+    working: &mut G,
     workspace: &mut MultiWorkspace,
     inner_cache: &mut InnerChainCache,
 ) -> Result<(), LegacyFcPlusBoundary> {
@@ -3332,7 +3356,7 @@ fn search_multi_chain_with_resources(
 
 #[allow(clippy::too_many_arguments)]
 fn collect_double_reductions(
-    grid: &Grid,
+    grid: &impl GridState,
     mode: MultiMode,
     source_cell: CellId,
     source_digit: Digit,
@@ -3398,9 +3422,9 @@ fn collect_double_reductions(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_region_reductions(
-    grid: &Grid,
-    working: &mut Grid,
+fn collect_region_reductions<G: GridState>(
+    grid: &G,
+    working: &mut G,
     implications: &Implications,
     region_types: &[usize],
     mode: MultiMode,
@@ -3414,9 +3438,8 @@ fn collect_region_reductions(
     ordered_keys: &mut Vec<u16>,
     sink: &mut MultiSink<'_>,
 ) -> Result<(), LegacyFcPlusBoundary> {
-    let topology = grid.topology();
     for &type_index in region_types {
-        let Some(region_index) = topology.cell_region_index(source_cell, type_index) else {
+        let Some(region_index) = grid.cell_region_index(source_cell, type_index) else {
             continue;
         };
         let region =
@@ -3426,7 +3449,7 @@ fn collect_region_reductions(
             continue;
         }
         let first_position = positions.iter().next().expect("nonempty positions");
-        let first_cell = CellId::new(topology.region_cells(region)[usize::from(first_position)])
+        let first_cell = CellId::new(grid.region_cells(region)[usize::from(first_position)])
             .expect("region source cell");
         if first_cell != source_cell {
             continue;
@@ -3434,7 +3457,7 @@ fn collect_region_reductions(
 
         let mut other_count = 0_usize;
         for position in positions.iter().skip(1) {
-            let branch_cell = CellId::new(topology.region_cells(region)[usize::from(position)])
+            let branch_cell = CellId::new(grid.region_cells(region)[usize::from(position)])
                 .expect("region branch cell");
             other_branches[other_count].run(
                 working,
@@ -3524,7 +3547,7 @@ fn collect_region_reductions(
 }
 
 fn collect_cell_reductions(
-    grid: &Grid,
+    grid: &impl GridState,
     mode: MultiMode,
     source_cell: CellId,
     branches: &mut [Branch],
@@ -3597,7 +3620,7 @@ fn collect_cell_reductions(
 
 #[allow(clippy::too_many_arguments)]
 fn ranked_target(
-    grid: &Grid,
+    grid: &impl GridState,
     mode: MultiMode,
     complexity: u32,
     sort_key: u8,
@@ -3636,7 +3659,7 @@ fn ranked_target(
 }
 
 fn target_removals(
-    grid: &Grid,
+    grid: &impl GridState,
     target_cell: CellId,
     target_digit: Digit,
     target_on: bool,
@@ -3658,7 +3681,7 @@ fn target_removals(
 }
 
 fn target_has_removals(
-    grid: &Grid,
+    grid: &impl GridState,
     target_cell: CellId,
     target_digit: Digit,
     target_on: bool,
@@ -3706,8 +3729,11 @@ fn candidate_index(cell: CellId, digit: Digit) -> usize {
     cell.index() * 9 + usize::from(digit.get() - 1)
 }
 
-fn effective_variant_latin(grid: &Grid, config: EngineConfig) -> bool {
-    let variant = grid.topology().config();
+fn effective_variant_latin<G: GridState>(grid: &G, config: EngineConfig) -> bool {
+    if G::IS_STATIC_CLASSIC {
+        return true;
+    }
+    let variant = grid.config();
     config.variant_latin
         || !(variant.disjoint_groups
             || variant.windows
@@ -3719,23 +3745,29 @@ fn effective_variant_latin(grid: &Grid, config: EngineConfig) -> bool {
             || variant.anti_knight)
 }
 
-fn generalized_family_order(grid: &Grid) -> Vec<usize> {
+fn generalized_family_order<G: GridState>(grid: &G) -> Vec<usize> {
+    if G::IS_STATIC_CLASSIC {
+        return vec![0, 1, 2];
+    }
     let mut result = Vec::with_capacity(REGION_TYPE_COUNT);
-    if grid.topology().config().blocks {
+    if grid.config().blocks {
         result.push(0);
     }
     result.extend([1, 2]);
     for type_index in 3..REGION_TYPE_COUNT {
-        if grid.topology().is_region_type_active(type_index) {
+        if grid.is_region_type_active(type_index) {
             result.push(type_index);
         }
     }
     result
 }
 
-fn extended_family_order(grid: &Grid, config: EngineConfig) -> Vec<usize> {
+fn extended_family_order<G: GridState>(grid: &G, config: EngineConfig) -> Vec<usize> {
+    if G::IS_STATIC_CLASSIC {
+        return vec![0, 2, 1];
+    }
     let mut result = Vec::with_capacity(REGION_TYPE_COUNT);
-    if grid.topology().config().blocks {
+    if grid.config().blocks {
         result.push(0);
     }
     result.extend([2, 1]);
@@ -3743,23 +3775,26 @@ fn extended_family_order(grid: &Grid, config: EngineConfig) -> Vec<usize> {
         return result;
     }
     for type_index in 3..REGION_TYPE_COUNT {
-        if grid.topology().is_region_type_active(type_index) {
+        if grid.is_region_type_active(type_index) {
             result.push(type_index);
         }
     }
     result
 }
 
-fn naked_family_order(grid: &Grid) -> Vec<usize> {
+fn naked_family_order<G: GridState>(grid: &G) -> Vec<usize> {
+    if G::IS_STATIC_CLASSIC {
+        return vec![0, 2, 1];
+    }
     let mut result = Vec::with_capacity(5);
-    if grid.topology().config().blocks {
+    if grid.config().blocks {
         result.push(0);
     }
     result.extend([2, 1]);
-    if grid.topology().config().disjoint_groups {
+    if grid.config().disjoint_groups {
         result.push(3);
     }
-    if grid.topology().config().windows {
+    if grid.config().windows {
         result.push(4);
     }
     result
@@ -3773,19 +3808,15 @@ fn cell_id(raw: u8) -> CellId {
     CellId::new(raw).expect("cell identity")
 }
 
-fn region_cell(grid: &Grid, region: RegionId, position: u8) -> CellId {
-    cell_id(grid.topology().region_cells(region)[usize::from(position)])
+fn region_cell(grid: &impl GridState, region: RegionId, position: u8) -> CellId {
+    cell_id(grid.region_cells(region)[usize::from(position)])
 }
 
-fn empty_cell_count(grid: &Grid, region: RegionId) -> usize {
-    grid.topology()
-        .region_cells(region)
-        .iter()
-        .filter(|&&raw| grid.value(cell_id(raw)) == 0)
-        .count()
+fn empty_cell_count(grid: &impl GridState, region: RegionId) -> usize {
+    grid.empty_cell_count(region)
 }
 
-fn tuple_cell_mask(grid: &Grid, region: RegionId, positions: PositionMask) -> CellMask {
+fn tuple_cell_mask(grid: &impl GridState, region: RegionId, positions: PositionMask) -> CellMask {
     let mut result = CellMask::EMPTY;
     for position in positions.iter() {
         result.insert(region_cell(grid, region, position));

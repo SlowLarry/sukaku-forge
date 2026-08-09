@@ -27,7 +27,7 @@ the frozen full Revised trace.
 ```text
 sukaku-forge-core
   CandidateMask, PositionMask, CellMask
-  Puzzle, Grid, ConstraintTopology, VariantConfig
+  Puzzle, Grid, ClassicGrid, GridState, ConstraintTopology, VariantConfig
 
 sukaku-forge-engine
   compact Inference effects and independent Evidence
@@ -85,6 +85,15 @@ Forward peers filter that ordered list by `peer > source`; they are not sorted
 again. Chess-only peers contain only chess edges newly added to general
 visibility. Historical toroidal and non-consecutive behavior is compatibility
 data, not an opportunity for geometric cleanup.
+
+The variant-capable `Grid` owns an immutable `ConstraintTopology`. The focused
+rating product instead uses `ClassicGrid`, whose peers, regions, masks and
+overlaps are compile-time 9×9 tables and whose candidate-position and
+empty-region caches have fixed layouts. A sealed `GridState` trait lets the
+engine retain one implementation while monomorphizing the Classic rater onto
+that static representation. Geometry methods are called only for active
+region families; `ClassicGrid` therefore implements block, row and column
+geometry directly and does not carry inactive variant regions.
 
 ## Ordered producer and port-gap contract
 

@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, collections::HashSet};
 
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, Grid,
+    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState,
 };
 
 use crate::{CellSequence, Evidence, Inference, Rating, Technique};
@@ -14,7 +14,7 @@ use crate::{CellSequence, Evidence, Inference, Rating, Technique};
 /// the first peer uses topology order, while every later intersection is in
 /// ascending cell order, exactly like Java's sorted scratch arrays.
 #[must_use]
-pub fn find_alphabet_wing(grid: &Grid, degree: u8) -> Option<Inference> {
+pub fn find_alphabet_wing<G: GridState>(grid: &G, degree: u8) -> Option<Inference> {
     assert!((4..=7).contains(&degree));
     let mut search = AlphabetWingSearch {
         grid,
@@ -32,7 +32,7 @@ pub fn find_alphabet_wing(grid: &Grid, degree: u8) -> Option<Inference> {
 /// Collect every Java-compatible generalized ALS wing of size `degree` in
 /// the producer's stable rank order.
 #[must_use]
-pub fn collect_alphabet_wing(grid: &Grid, degree: u8) -> Vec<Inference> {
+pub fn collect_alphabet_wing<G: GridState>(grid: &G, degree: u8) -> Vec<Inference> {
     assert!((4..=7).contains(&degree));
     let mut search = AlphabetWingSearch {
         grid,
@@ -54,7 +54,10 @@ pub fn collect_alphabet_wing(grid: &Grid, degree: u8) -> Vec<Inference> {
 /// returning to dynamic propagation.  The public producer above needs only
 /// the globally ranked winner; nested forcing chains need this complete,
 /// stably sorted payload instead.
-pub(crate) fn collect_alphabet_wing_advanced(grid: &Grid, degree: u8) -> Vec<AdvancedAlphabetWing> {
+pub(crate) fn collect_alphabet_wing_advanced<G: GridState>(
+    grid: &G,
+    degree: u8,
+) -> Vec<AdvancedAlphabetWing> {
     assert!((4..=5).contains(&degree));
     let mut search = AlphabetWingSearch {
         grid,
@@ -90,8 +93,8 @@ impl AdvancedAlphabetWing {
     }
 }
 
-struct AlphabetWingSearch<'a> {
-    grid: &'a Grid,
+struct AlphabetWingSearch<'a, G: GridState> {
+    grid: &'a G,
     degree: u8,
     cells: [u8; 6],
     values: [CandidateMask; 6],
@@ -108,7 +111,7 @@ struct AlphabetWingDraft {
     suffix: String,
 }
 
-impl AlphabetWingSearch<'_> {
+impl<G: GridState> AlphabetWingSearch<'_, G> {
     fn run(&mut self) {
         for raw in 0_u8..81 {
             let cell = cell(raw);
@@ -140,14 +143,19 @@ impl AlphabetWingSearch<'_> {
         if depth == 1 {
             // Java deliberately retains the topology's ordered forward-peer
             // catalog for this first edge.
-            for &raw in self.grid.topology().forward_visible_peers(last) {
+            for &raw in self
+                .grid
+                .visible_peers(last)
+                .iter()
+                .filter(|&&raw| raw > last.raw())
+            {
                 self.try_cell(raw, depth, union, biggest_cardinality, wing_size);
             }
         } else {
             // Every deeper Java level filters the last cell's forward peers,
             // then Arrays.sorts the live prefix.  The visibility mask already
             // iterates actual peers in that ascending order.
-            for candidate in self.grid.topology().visible_mask(last).iter() {
+            for candidate in self.grid.visible_mask(last).iter() {
                 let raw = candidate.raw();
                 if raw <= self.cells[depth - 1] {
                     continue;
@@ -169,7 +177,6 @@ impl AlphabetWingSearch<'_> {
         if (0..depth.saturating_sub(1)).any(|index| {
             !self
                 .grid
-                .topology()
                 .visible_mask(cell(self.cells[index]))
                 .contains(candidate)
         }) {
@@ -203,10 +210,7 @@ impl AlphabetWingSearch<'_> {
         let pattern_len = usize::from(self.degree - 1);
         let mut yz_range = CellMask::EMPTY;
         for index in 0..pattern_len {
-            yz_range = union_cells(
-                yz_range,
-                self.grid.topology().visible_mask(cell(self.cells[index])),
-            );
+            yz_range = union_cells(yz_range, self.grid.visible_mask(cell(self.cells[index])));
         }
         for index in 0..pattern_len {
             yz_range.remove(cell(self.cells[index]));
@@ -250,7 +254,7 @@ impl AlphabetWingSearch<'_> {
     }
 
     fn is_linked(&self, yz_cell: CellId, digit: Digit, pattern_len: usize) -> bool {
-        let visible = self.grid.topology().visible_mask(yz_cell);
+        let visible = self.grid.visible_mask(yz_cell);
         (0..pattern_len).all(|index| {
             !self.values[index].contains(digit) || visible.contains(cell(self.cells[index]))
         })
@@ -374,10 +378,10 @@ impl AlphabetWingSearch<'_> {
         pattern_len: usize,
         removals: &mut CandidateRemovalsBuilder,
     ) -> u16 {
-        let mut victims = include_yz.then(|| self.grid.topology().visible_mask(yz_cell));
+        let mut victims = include_yz.then(|| self.grid.visible_mask(yz_cell));
         for index in 0..pattern_len {
             if self.values[index].contains(digit) {
-                let visible = self.grid.topology().visible_mask(cell(self.cells[index]));
+                let visible = self.grid.visible_mask(cell(self.cells[index]));
                 victims = Some(victims.map_or(visible, |current| current.intersect(visible)));
             }
         }

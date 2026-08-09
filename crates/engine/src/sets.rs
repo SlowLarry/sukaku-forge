@@ -1,5 +1,5 @@
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovalsBuilder, CellId, CellMask, Digit, Grid, PositionMask,
+    CandidateMask, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState, PositionMask,
     REGION_TYPE_COUNT, RegionId,
 };
 
@@ -8,7 +8,7 @@ use crate::{CellSequence, EngineConfig, Evidence, Inference, Rating, RatingMode,
 /// Find the first ordinary or visibility-generalized Naked Set.
 #[must_use]
 pub fn find_naked_set(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     degree: u8,
     generalized: bool,
@@ -19,7 +19,7 @@ pub fn find_naked_set(
 /// Collect every ordinary or visibility-generalized Naked Set in discovery order.
 #[must_use]
 pub fn collect_naked_sets(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     degree: u8,
     generalized: bool,
@@ -30,7 +30,7 @@ pub fn collect_naked_sets(
 }
 
 fn visit_naked_sets(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     degree: u8,
     generalized: bool,
@@ -41,7 +41,7 @@ fn visit_naked_sets(
         "only pair through quad layers are currently registered"
     );
     for type_index in set_family_order(grid, config, generalized) {
-        for region_index in 0..grid.topology().region_count(type_index) {
+        for region_index in 0..grid.region_count(type_index) {
             let region = region_id(type_index, region_index);
             if empty_cell_count(grid, region) < usize::from(degree * 2) {
                 continue;
@@ -90,19 +90,27 @@ fn visit_naked_sets(
 
 /// Find the first indirect Hidden Set.
 #[must_use]
-pub fn find_hidden_set(grid: &Grid, config: EngineConfig, degree: u8) -> Option<Inference> {
+pub fn find_hidden_set(
+    grid: &impl GridState,
+    config: EngineConfig,
+    degree: u8,
+) -> Option<Inference> {
     first_inference(|emit| visit_hidden_sets(grid, config, degree, emit))
 }
 
 /// Collect every indirect Hidden Set in Java discovery order.
 #[must_use]
-pub fn collect_hidden_sets(grid: &Grid, config: EngineConfig, degree: u8) -> Vec<Inference> {
+pub fn collect_hidden_sets(
+    grid: &impl GridState,
+    config: EngineConfig,
+    degree: u8,
+) -> Vec<Inference> {
     // HiddenSetHint also inherits Object identity and retains every discovery.
     collect_inferences(|emit| visit_hidden_sets(grid, config, degree, emit))
 }
 
 fn visit_hidden_sets(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     degree: u8,
     emit: &mut dyn FnMut(Inference) -> bool,
@@ -112,7 +120,7 @@ fn visit_hidden_sets(
         "only pair through quad layers are currently registered"
     );
     for type_index in set_family_order(grid, config, true) {
-        for region_index in 0..grid.topology().region_count(type_index) {
+        for region_index in 0..grid.region_count(type_index) {
             let region = region_id(type_index, region_index);
             if empty_cell_count(grid, region) <= usize::from(degree * 2) {
                 continue;
@@ -161,13 +169,13 @@ fn visit_hidden_sets(
 
 /// Find the first row/column fish of the requested degree.
 #[must_use]
-pub fn find_fish(grid: &Grid, config: EngineConfig, degree: u8) -> Option<Inference> {
+pub fn find_fish(grid: &impl GridState, config: EngineConfig, degree: u8) -> Option<Inference> {
     first_inference(|emit| visit_fish(grid, config, degree, emit))
 }
 
 /// Collect every row/column fish of the requested degree in discovery order.
 #[must_use]
-pub fn collect_fish(grid: &Grid, config: EngineConfig, degree: u8) -> Vec<Inference> {
+pub fn collect_fish(grid: &impl GridState, config: EngineConfig, degree: u8) -> Vec<Inference> {
     let mut keys = Vec::new();
     let mut inferences = Vec::new();
     visit_fish(grid, config, degree, &mut |inference| {
@@ -182,7 +190,7 @@ pub fn collect_fish(grid: &Grid, config: EngineConfig, degree: u8) -> Vec<Infere
 }
 
 fn visit_fish(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     degree: u8,
     emit: &mut dyn FnMut(Inference) -> bool,
@@ -373,7 +381,7 @@ fn fish_rating(degree: u8, mode: RatingMode) -> Rating {
 }
 
 fn region_naked_removals(
-    grid: &Grid,
+    grid: &impl GridState,
     region: RegionId,
     tuple_positions: PositionMask,
     tuple_digits: CandidateMask,
@@ -387,7 +395,7 @@ fn region_naked_removals(
 }
 
 fn generalized_naked_removals(
-    grid: &Grid,
+    grid: &impl GridState,
     region: RegionId,
     tuple_positions: PositionMask,
     tuple_digits: CandidateMask,
@@ -400,14 +408,9 @@ fn generalized_naked_removals(
                 .contains(digit)
         });
         let first = supports.next().expect("tuple digit has a supporting cell");
-        let mut victims = grid
-            .topology()
-            .visible_mask(region_cell(grid, region, first));
+        let mut victims = grid.visible_mask(region_cell(grid, region, first));
         for position in supports {
-            victims = victims.intersect(
-                grid.topology()
-                    .visible_mask(region_cell(grid, region, position)),
-            );
+            victims = victims.intersect(grid.visible_mask(region_cell(grid, region, position)));
         }
         victims = victims
             .without(tuple_cells)
@@ -419,7 +422,7 @@ fn generalized_naked_removals(
     builder.build()
 }
 
-fn tuple_cell_mask(grid: &Grid, region: RegionId, positions: PositionMask) -> CellMask {
+fn tuple_cell_mask(grid: &impl GridState, region: RegionId, positions: PositionMask) -> CellMask {
     let mut result = CellMask::EMPTY;
     for position in positions.iter() {
         result.insert(region_cell(grid, region, position));
@@ -430,21 +433,21 @@ fn tuple_cell_mask(grid: &Grid, region: RegionId, positions: PositionMask) -> Ce
 const SET_FAMILY_ORDER: &[usize; REGION_TYPE_COUNT] = &[0, 2, 1, 3, 4, 5, 6, 7, 8, 9];
 
 fn set_family_order(
-    grid: &Grid,
+    grid: &impl GridState,
     config: EngineConfig,
     generalized: bool,
 ) -> impl Iterator<Item = usize> + '_ {
-    let topology = grid.topology();
+    let variant = grid.config();
     SET_FAMILY_ORDER
         .iter()
         .copied()
         .filter(move |&type_index| match type_index {
-            0 => topology.config().blocks,
+            0 => variant.blocks,
             1 | 2 => true,
-            3 if !generalized => topology.config().disjoint_groups,
-            4 if !generalized => topology.config().windows,
+            3 if !generalized => variant.disjoint_groups,
+            4 if !generalized => variant.windows,
             5.. if !generalized => false,
-            _ => !config.variant_latin && topology.is_region_type_active(type_index),
+            _ => !config.variant_latin && grid.is_region_type_active(type_index),
         })
 }
 
@@ -475,16 +478,12 @@ impl Iterator for CombinationMasks {
     }
 }
 
-fn empty_cell_count(grid: &Grid, region: RegionId) -> usize {
-    grid.topology()
-        .region_cells(region)
-        .iter()
-        .filter(|&&raw| grid.value(CellId::new(raw).expect("region cell")) == 0)
-        .count()
+fn empty_cell_count(grid: &impl GridState, region: RegionId) -> usize {
+    grid.empty_cell_count(region)
 }
 
-fn region_cell(grid: &Grid, region: RegionId, position: u8) -> CellId {
-    CellId::new(grid.topology().region_cells(region)[usize::from(position)]).expect("region cell")
+fn region_cell(grid: &impl GridState, region: RegionId, position: u8) -> CellId {
+    CellId::new(grid.region_cells(region)[usize::from(position)]).expect("region cell")
 }
 
 fn region_id(type_index: usize, region_index: usize) -> RegionId {

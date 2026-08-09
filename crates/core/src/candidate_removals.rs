@@ -1,4 +1,4 @@
-use crate::{CandidateMask, CellId, Grid};
+use crate::{CandidateMask, CellId, GridState};
 
 /// One cell and the candidate digits an inference removes from it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,7 +54,7 @@ impl CandidateRemovals {
         self.entries.iter().copied()
     }
 
-    pub fn apply(&self, grid: &mut Grid) {
+    pub fn apply<G: GridState>(&self, grid: &mut G) {
         for entry in &self.entries {
             grid.remove_candidates(entry.cell, entry.digits);
         }

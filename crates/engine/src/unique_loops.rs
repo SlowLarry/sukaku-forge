@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, Grid,
+    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, CellMask, Digit, GridState,
     NonConsecutiveMode, PositionMask, REGION_TYPE_COUNT, RegionId,
 };
 
@@ -11,7 +11,7 @@ use crate::{
 
 /// Find the first Unique Rectangle/Loop after Java's global difficulty/type sort.
 #[must_use]
-pub fn find_unique_loop(grid: &Grid, config: EngineConfig) -> Option<Inference> {
+pub fn find_unique_loop(grid: &impl GridState, config: EngineConfig) -> Option<Inference> {
     run_search(grid, config, false)
         .best
         .map(|best| best.inference)
@@ -20,7 +20,7 @@ pub fn find_unique_loop(grid: &Grid, config: EngineConfig) -> Option<Inference> 
 /// Collect every Java-compatible Unique Rectangle/Loop after the producer's
 /// concrete-hint deduplication and stable difficulty/type sort.
 #[must_use]
-pub fn collect_unique_loop(grid: &Grid, config: EngineConfig) -> Vec<Inference> {
+pub fn collect_unique_loop(grid: &impl GridState, config: EngineConfig) -> Vec<Inference> {
     let mut search = run_search(grid, config, true);
     let mut hints = search.all.take().expect("unique-loop collector");
     hints.sort_by(|left, right| {
@@ -32,7 +32,7 @@ pub fn collect_unique_loop(grid: &Grid, config: EngineConfig) -> Vec<Inference> 
     hints.into_iter().map(|hint| hint.inference).collect()
 }
 
-fn run_search(grid: &Grid, config: EngineConfig, collect_all: bool) -> Search<'_> {
+fn run_search<G: GridState>(grid: &G, config: EngineConfig, collect_all: bool) -> Search<'_, G> {
     let mut search = Search {
         grid,
         config,
@@ -71,8 +71,8 @@ fn run_search(grid: &Grid, config: EngineConfig, collect_all: bool) -> Search<'_
     search
 }
 
-struct Search<'a> {
-    grid: &'a Grid,
+struct Search<'a, G: GridState> {
+    grid: &'a G,
     config: EngineConfig,
     active_types: Vec<usize>,
     best: Option<Best>,
@@ -120,7 +120,7 @@ impl LoopPath {
     }
 }
 
-impl Search<'_> {
+impl<G: GridState> Search<'_, G> {
     #[allow(clippy::too_many_arguments)]
     fn walk(
         &mut self,
@@ -141,8 +141,7 @@ impl Search<'_> {
 
         let odd_position = loop_cells.len % 2 == 1;
         for &type_index in &self.active_types {
-            let Some(region_index) = self.grid.topology().cell_region_index(current, type_index)
-            else {
+            let Some(region_index) = self.grid.cell_region_index(current, type_index) else {
                 continue;
             };
             let bit = 1_u128 << (type_index * 9 + usize::from(region_index));
@@ -168,12 +167,11 @@ impl Search<'_> {
             if Some(type_index) == last_region_type {
                 continue;
             }
-            let Some(region_index) = self.grid.topology().cell_region_index(current, type_index)
-            else {
+            let Some(region_index) = self.grid.cell_region_index(current, type_index) else {
                 continue;
             };
             let region = region(type_index, usize::from(region_index));
-            let region_cells = *self.grid.topology().region_cells(region);
+            let region_cells = *self.grid.region_cells(region);
             for raw_next in region_cells {
                 if self.stop {
                     break;
@@ -305,31 +303,21 @@ impl Search<'_> {
         for degree in first_degree..=7 {
             for type_offset in 0..self.active_types.len() {
                 let type_index = self.active_types[type_offset];
-                let Some(region_index) = self
-                    .grid
-                    .topology()
-                    .cell_region_index(rescue_cells[0], type_index)
+                let Some(region_index) = self.grid.cell_region_index(rescue_cells[0], type_index)
                 else {
                     continue;
                 };
-                if self
-                    .grid
-                    .topology()
-                    .cell_region_index(rescue_cells[1], type_index)
-                    != Some(region_index)
-                {
+                if self.grid.cell_region_index(rescue_cells[1], type_index) != Some(region_index) {
                     continue;
                 }
                 let shared = region(type_index, usize::from(region_index));
                 let empty_count = self.empty_cell_count(shared);
                 let first_position = self
                     .grid
-                    .topology()
                     .cell_position_in_region(rescue_cells[0], type_index)
                     .expect("rescue belongs to shared region");
                 let second_position = self
                     .grid
-                    .topology()
                     .cell_position_in_region(rescue_cells[1], type_index)
                     .expect("rescue belongs to shared region");
 
@@ -560,10 +548,8 @@ impl Search<'_> {
                     .filter(|&support| self.grid.candidates(support).contains(digit))
                 {
                     victims = Some(victims.map_or_else(
-                        || self.grid.topology().visible_mask(support),
-                        |current: CellMask| {
-                            current.intersect(self.grid.topology().visible_mask(support))
-                        },
+                        || self.grid.visible_mask(support),
+                        |current: CellMask| current.intersect(self.grid.visible_mask(support)),
                     ));
                 }
                 let Some(victims) = victims else {
@@ -578,16 +564,11 @@ impl Search<'_> {
     }
 
     fn empty_cell_count(&self, shared: RegionId) -> usize {
-        self.grid
-            .topology()
-            .region_cells(shared)
-            .iter()
-            .filter(|&&raw| self.grid.value(cell(raw)) == 0)
-            .count()
+        self.grid.empty_cell_count(shared)
     }
 
     fn region_cell(&self, shared: RegionId, position: u8) -> CellId {
-        cell(self.grid.topology().region_cells(shared)[usize::from(position)])
+        cell(self.grid.region_cells(shared)[usize::from(position)])
     }
 
     fn create_type2(
@@ -597,9 +578,9 @@ impl Search<'_> {
         extra_cells: &[CellId],
         digit: Digit,
     ) {
-        let mut victims = self.grid.topology().visible_mask(extra_cells[0]);
+        let mut victims = self.grid.visible_mask(extra_cells[0]);
         for &extra_cell in &extra_cells[1..] {
-            victims = victims.intersect(self.grid.topology().visible_mask(extra_cell));
+            victims = victims.intersect(self.grid.visible_mask(extra_cell));
         }
         for &extra_cell in extra_cells {
             victims.remove(extra_cell);
@@ -635,25 +616,16 @@ impl Search<'_> {
         let mut first_region = None;
         let mut second_region = None;
         for &type_index in &self.active_types {
-            let Some(first_index) = self
-                .grid
-                .topology()
-                .cell_region_index(rescue_cells[0], type_index)
-            else {
+            let Some(first_index) = self.grid.cell_region_index(rescue_cells[0], type_index) else {
                 continue;
             };
-            if self
-                .grid
-                .topology()
-                .cell_region_index(rescue_cells[1], type_index)
-                != Some(first_index)
-            {
+            if self.grid.cell_region_index(rescue_cells[1], type_index) != Some(first_index) {
                 continue;
             }
             let shared = region(type_index, usize::from(first_index));
             let mut has_first = false;
             let mut has_second = false;
-            for &raw_cell in self.grid.topology().region_cells(shared) {
+            for &raw_cell in self.grid.region_cells(shared) {
                 let other = cell(raw_cell);
                 if rescue_cells.contains(&other) {
                     continue;
@@ -785,7 +757,7 @@ impl Search<'_> {
     }
 
     fn is_restricted(&self, loop_cells: &[CellId], digits: [Digit; 2]) -> bool {
-        let variant = self.grid.topology().config();
+        let variant = self.grid.config();
         for &loop_cell in loop_cells {
             if variant.anti_ferz || variant.anti_knight {
                 for &raw_peer in self.grid.topology().chess_only_peers(loop_cell) {
@@ -829,15 +801,15 @@ impl Search<'_> {
     }
 }
 
-fn active_region_types(grid: &Grid, config: EngineConfig) -> Vec<usize> {
+fn active_region_types(grid: &impl GridState, config: EngineConfig) -> Vec<usize> {
     let mut result = Vec::with_capacity(REGION_TYPE_COUNT);
-    if grid.topology().config().blocks {
+    if grid.config().blocks {
         result.push(0);
     }
     result.extend([1, 2]);
     if !effective_variant_latin(grid, config) {
         for type_index in 3..REGION_TYPE_COUNT {
-            if grid.topology().is_region_type_active(type_index) {
+            if grid.is_region_type_active(type_index) {
                 result.push(type_index);
             }
         }
@@ -932,8 +904,8 @@ fn ordered_cells(sequence: CellSequence) -> OrderedCells {
     }
 }
 
-fn effective_variant_latin(grid: &Grid, config: EngineConfig) -> bool {
-    let variant = grid.topology().config();
+fn effective_variant_latin(grid: &impl GridState, config: EngineConfig) -> bool {
+    let variant = grid.config();
     config.variant_latin
         || !(variant.disjoint_groups
             || variant.windows

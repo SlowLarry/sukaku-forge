@@ -214,6 +214,29 @@ moved from 32.891 to 28.949 seconds (`12.0%`) and both builds emitted
 `11.8/1.2/1.2`. These are matched Rust-to-Rust measurements, separate from the
 retained 33.57-versus-761.22-second Java comparison above.
 
+### Static Classic kernel measurements
+
+The next pass completed that dedicated representation. `ClassicGrid` owns no
+per-instance topology or variant cache; it uses compile-time peers, region
+cells, masks and overlaps, plus fixed candidate-position and empty-region
+caches. The SE 1.2.1 producer path is generic over the sealed `GridState`
+interface, so the compiler monomorphizes those searches for `ClassicGrid`
+while the public variant-capable `Grid` keeps its established behavior.
+
+The clean `a485cb2` binary and this candidate were both built with Rust 1.97.1,
+the `rater` profile, fat LTO, one codegen unit and `target-cpu=native`, then
+pinned to CPU 8 on the same Xeon 8370C host. Three hardest-ten reusable-process
+runs measured 110.369, 108.069 and 108.328 seconds for the baseline and
+92.753, 93.228 and 92.779 seconds for the static kernel. The medians are
+108.328 and 92.779 seconds, a `14.4%` reduction; every emitted ER/EP/ED value
+was identical between builds.
+
+Five measured fresh-process runs after one warm-up gave median reductions from
+0.824 to 0.642 seconds (`22.1%`) on the 9.8 case and from 2.523 to 2.113 seconds
+(`16.3%`) on AI Escargot 10.5. The separately authorized one-run, one-copy
+protected 11.8 probe moved from 33.136 to 27.026 seconds (`18.4%`); both builds
+emitted `11.8/1.2/1.2`.
+
 ### Retained hard-puzzle corpus
 
 `scripts/hard-puzzle-corpus.json` is an ordered snapshot of the public
@@ -241,18 +264,19 @@ versions can intentionally produce different ratings.
 
 ## Optimization policy
 
-The dedicated path reuses one immutable topology per batch, freezes a static
-producer array instead of allocating/gating the general registry each step,
-passes the top-level grid directly into the rating loop, and tracks only three
-numeric ratings without allocating technique names. Hidden/set family
-traversal and Locking family pairs use static tables and lazy stack-only
-iterators rather than allocating order vectors on every probe. The 0.6.0
-changes add winner-only chain payload materialization, rating-session scratch
-and exact-negative cache reuse, delta-aware nested scans, and the first fixed
-Classic grid cache described above.
+The dedicated path freezes a static producer array instead of allocating or
+gating the general registry each step, passes the top-level grid directly into
+the rating loop, and tracks only three numeric ratings without allocating
+technique names. Its `ClassicGrid` uses compile-time geometry and fixed state
+caches instead of owning a topology. Hidden/set family traversals and Locking
+family pairs use static tables and lazy stack-only iterators rather than
+allocating order vectors on every probe. The 0.6.0 changes add winner-only
+chain payload materialization, rating-session scratch and exact-negative cache
+reuse, and delta-aware nested scans; the later static pass monomorphizes the
+complete rater path over the dedicated grid.
 
-Further work may deepen the dedicated Classic grid representation and replace
-more implication construction, workspaces and caches. Each change remains
+Further work may replace more implication construction, workspaces and caches.
+Each change remains
 behind the corrected corpus plus its pinned SE 1.2.1 baselines and is measured
 independently in portable and `target-cpu=native` builds. Multithreaded root
 search remains deferred.

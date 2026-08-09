@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use sukaku_forge_core::{
-    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, Digit, Grid,
+    CandidateMask, CandidateRemovals, CandidateRemovalsBuilder, CellId, Digit, GridState,
 };
 
 use crate::Inference;
@@ -131,7 +131,7 @@ impl InferenceCollector {
 
     pub(crate) fn offer(
         &mut self,
-        grid: &Grid,
+        grid: &impl GridState,
         inference: Inference,
         java_difficulty: f64,
         complexity: u32,
@@ -181,7 +181,7 @@ impl InferenceCollector {
 ///
 /// Elimination entry order is ignored. A placement reconstructs the map Java
 /// stores for chaining hints: all other candidates in the target cell.
-pub(crate) fn chaining_effect_key(grid: &Grid, inference: &Inference) -> EffectKey {
+pub(crate) fn chaining_effect_key(grid: &impl GridState, inference: &Inference) -> EffectKey {
     if let (Some(cell), Some(digit)) = (inference.placement_cell(), inference.placement_digit()) {
         let mut removals = CandidateRemovalsBuilder::with_capacity(1);
         removals.add(
@@ -346,7 +346,7 @@ impl ChainProof {
     /// feed one insertion-ordered, key-deduplicated parent list.
     pub(crate) fn outer_parent_keys(
         &self,
-        grid: &Grid,
+        grid: &impl GridState,
         mut original_mask: impl FnMut(CellId) -> CandidateMask,
     ) -> Vec<u16> {
         let mut result = Vec::new();
@@ -364,13 +364,12 @@ impl ChainProof {
                     cell,
                     digit,
                 } => {
-                    if let Some(region_index) = grid
-                        .topology()
-                        .cell_region_index(cell, usize::from(type_index))
+                    if let Some(region_index) =
+                        grid.cell_region_index(cell, usize::from(type_index))
                     {
                         let region = sukaku_forge_core::RegionId::new(type_index, region_index)
                             .expect("proof hidden region");
-                        for &raw_cell in grid.topology().region_cells(region) {
+                        for &raw_cell in grid.region_cells(region) {
                             let parent_cell =
                                 CellId::new(raw_cell).expect("proof hidden parent cell");
                             if original_mask(parent_cell).contains(digit)
