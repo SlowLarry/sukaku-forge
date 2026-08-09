@@ -31,9 +31,10 @@ Merge the pull request before preparing the release.
 ## 2. Prepare a rater release on top of `main`
 
 Use a separate release-preparation commit or pull request. `0.8.0` is the
-natural next version for this milestone; substitute another version only if
-that has been decided explicitly. If another version is chosen, replace every
-`0.8.0` example in this checklist and in the generated release notes.
+target and example version for this milestone; substitute another version
+only if that has been decided explicitly. If another version is chosen,
+replace every `0.8.0` example in this checklist and in the generated release
+notes.
 
 Start the release-preparation branch from the merged remote `main`:
 
@@ -44,8 +45,8 @@ git merge --ff-only origin/main
 git switch -c release/rater-v0.8.0
 ```
 
-1. Change `[workspace.package].version` in `Cargo.toml` from `0.7.0` to the new
-   version. The Python package inherits this version automatically.
+1. Set `[workspace.package].version` in `Cargo.toml` to `0.8.0`. The Python
+   package inherits this version automatically.
 2. Refresh both lockfiles without `--locked`, then return to locked commands:
 
    ```sh
@@ -58,9 +59,9 @@ git switch -c release/rater-v0.8.0
    of the Rust workspace crates that it consumes through path dependencies.
 3. Update `README.md`, `python/README.md`, `docs/CLASSIC_RATER.md`, and the
    version-status sentence in `apps/gui/README.md` so they say the features
-   start with `rater-v0.8.0` and no longer describe the source as version
-   `0.7.0` or unreleased. A rater-only release intentionally leaves
+   start with `rater-v0.8.0`. A rater-only release intentionally leaves
    `apps/gui/package.json`,
+   `apps/gui/package-lock.json`,
    `apps/gui/src-tauri/Cargo.toml`, and
    `apps/gui/src-tauri/tauri.conf.json` at `0.5.0`.
 4. Add or update the dedicated release-note branch for the new version in
@@ -118,7 +119,7 @@ allowed to prune those packages during a PEP 517 source build.
 
 Review the release-preparation diff before merging. The root lockfile and the
 workspace path-dependency entries in the Tauri lockfile should use the new
-rater version. The Tauri lockfile's GUI root package—and the three GUI
+rater version. The Tauri lockfile's GUI root package—and the four GUI
 package/release metadata files—should still use `0.5.0`.
 
 Commit and push the release-preparation branch, open a pull request, and merge

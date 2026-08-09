@@ -7,7 +7,7 @@ semantic and do not contain paint colors.
 ## Current status
 
 The GUI package remains at `0.5.0`; the Rust workspace and Fast Classic rater
-report `0.7.0`. Rater-only releases do not bump or rebuild the GUI. Both GUI
+report `0.8.0`. Rater-only releases do not bump or rebuild the GUI. Both GUI
 adapters use application protocol v3 and the same authoritative Rust session
 implementation while owning separate runtime instances.
 

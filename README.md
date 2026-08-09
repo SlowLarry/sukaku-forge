@@ -13,26 +13,19 @@ boundary for future techniques and optimizations.
 
 | Area | Current state |
 | --- | --- |
-| Rust workspace and command-line tools | `0.7.0`, Rust 1.85 minimum, edition 2024 |
-| Fast Classic rater | Corrected SE 1.2.1-derived schedule, uniqueness off by default, deterministic stdin batch parallelism in the current unreleased source |
-| Native Python fast rater | Unreleased PyO3 binding for Python 3.11+, with exact ratings and deterministic in-process batch parallelism |
+| Rust workspace and command-line tools | `0.8.0`, Rust 1.85 minimum, edition 2024 |
+| Fast Classic rater | `0.8.0`, corrected SE 1.2.1-derived schedule, uniqueness off by default, deterministic stdin batch parallelism |
+| Native Python fast rater | `0.8.0`, PyO3 binding for Python 3.11+, with exact ratings and deterministic in-process batch parallelism |
 | Shared GUI | `0.5.0`, React 19, Tauri 2, Rust/WASM Worker, application protocol v3 |
 | Compatibility | Exact ordered regression/oracle gates for the currently ported Classic and supported variant paths; full 1.0 Java parity is not yet declared |
 
-The `--threads` batch scheduler and Python package were added after the
-`rater-v0.7.0` tag. The current source, CLI, and Python `__version__` still
-report workspace version `0.7.0`, but published `rater-v0.7.0` assets contain
-neither feature. They will first appear in a subsequent rater release.
+The `--threads` batch scheduler and native Python package first ship in
+`rater-v0.8.0`. The source, CLI, and Python `__version__` report `0.8.0`;
+published `rater-v0.7.0` assets contain neither feature. The independently
+versioned desktop GUI remains at `0.5.0`.
 
-### What happens next
-
-Commit, push, review, and merge this feature before creating a release tag.
-After it lands on `main`, prepare a separate version bump—`0.8.0` is the
-natural next rater version—then tag that exact commit as `rater-v0.8.0`. Do not
-tag the current `0.7.0` feature tree: the existing `rater-v0.7.0` predates both
-features, and the release workflow requires the tag and workspace versions to
-match. See the [release checklist](docs/RELEASING.md) for the exact commands
-and gates.
+See the [release checklist](docs/RELEASING.md) for the version, validation,
+tagging, and publication procedure.
 
 ## Downloads
 
@@ -143,7 +136,7 @@ target/rater/sukaku-forge-rate --allow-uniqueness PUZZLE81
 
 For `--threads=N`, choose `N` no larger than the CPUs available to the process.
 
-### Current unreleased batch-throughput measurement
+### 0.8.0 batch-throughput measurement
 
 On 2026-08-09, the portable optimized development build rated the first ten
 retained hard-corpus puzzles on a four-logical-CPU Windows 10 host across three
@@ -202,10 +195,11 @@ methodology, and protected-case gate.
 
 ## Native Python fast rater
 
-The current unreleased source also exposes the same corrected Classic kernel
-as the `sukaku_forge` Python package. The extension uses PyO3 to call Rust
-directly in the current process; it does not launch `sukaku-forge-rate` or
-parse subprocess output. Python 3.11 or newer is required.
+Starting with `rater-v0.8.0`, Sukaku Forge also exposes the same corrected
+Classic kernel as the `sukaku_forge` Python package. The extension uses PyO3
+to call Rust directly in the current process; it does not launch
+`sukaku-forge-rate` or parse subprocess output. Python 3.11 or newer is
+required.
 
 The distribution name is `sukaku-forge`, while Python code imports
 `sukaku_forge`. A wheel embeds the native Rust engine and does not require or
@@ -220,8 +214,8 @@ Install from a checkout (a Rust toolchain is required for this form):
 python -m pip install .
 ```
 
-Or download the wheel for the current platform from a future rater release and
-install that file without a Rust toolchain:
+Or download the wheel for the current platform from `rater-v0.8.0` or a later
+rater release and install that file without a Rust toolchain:
 
 ```sh
 python -m pip install sukaku_forge-X.Y.Z-cp311-abi3-win_amd64.whl
