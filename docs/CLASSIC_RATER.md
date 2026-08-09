@@ -214,7 +214,7 @@ moved from 32.891 to 28.949 seconds (`12.0%`) and both builds emitted
 `11.8/1.2/1.2`. These are matched Rust-to-Rust measurements, separate from the
 retained 33.57-versus-761.22-second Java comparison above.
 
-### Static Classic kernel measurements
+### 0.7.0 static Classic kernel measurements
 
 The next pass completed that dedicated representation. `ClassicGrid` owns no
 per-instance topology or variant cache; it uses compile-time peers, region
@@ -272,7 +272,7 @@ caches instead of owning a topology. Hidden/set family traversals and Locking
 family pairs use static tables and lazy stack-only iterators rather than
 allocating order vectors on every probe. The 0.6.0 changes add winner-only
 chain payload materialization, rating-session scratch and exact-negative cache
-reuse, and delta-aware nested scans; the later static pass monomorphizes the
+reuse, and delta-aware nested scans; the 0.7.0 static pass monomorphizes the
 complete rater path over the dedicated grid.
 
 Further work may replace more implication construction, workspaces and caches.

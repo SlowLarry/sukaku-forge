@@ -201,7 +201,26 @@ jobs:
                   "`make build-rater-native` remains available for maximum local "
                   "CPU tuning."
               )
-              if version == "0.6.0":
+              if version == "0.7.0":
+                  release_notes = (
+                      "This is a rater-only release. The published desktop GUI "
+                      "remains at v0.5.0 because this milestone contains no "
+                      "GUI functionality changes.\n\n"
+                      "Highlights:\n\n"
+                      "- a dedicated topology-free `ClassicGrid` state kernel;\n"
+                      "- compile-time Classic peers, regions, masks, and overlaps;\n"
+                      "- fixed candidate-position and empty-region caches;\n"
+                      "- monomorphized SE 1.2.1 producer and chain searches through "
+                      "the sealed `GridState` interface; and\n"
+                      "- preserved general-grid behavior and exact rating order.\n\n"
+                      "The hardest-ten matched-batch median was 14.4% faster than "
+                      "the preserved 0.6.0 rater with identical ratings. Fresh-process "
+                      "medians improved by 22.1% on the 9.8 case and 16.3% on AI "
+                      "Escargot 10.5. The guarded 11.8 one-shot improved by 18.4% "
+                      "and remained `11.8/1.2/1.2`. See `docs/CLASSIC_RATER.md` "
+                      "for the exact methodology and caveats.\n\n"
+                  )
+              elif version == "0.6.0":
                   release_notes = (
                       "This is a rater-only release. The published desktop GUI "
                       "remains at v0.5.0 because this milestone contains no "

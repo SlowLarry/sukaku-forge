@@ -72,7 +72,7 @@ native build reduced the hardest-ten same-core batch from 121.453 to 102.688
 seconds (`15.4%`) with identical ratings; the pre-bump protected 11.8 one-shot
 fell from 32.891 to 28.949 seconds (`12.0%`) and still emitted `11.8/1.2/1.2`.
 
-The subsequent static-Classic pass was measured against clean `main` at
+The 0.7.0 static-Classic pass was measured against clean 0.6.0 `main` at
 `a485cb2`, using the same Rust 1.97.1 native profile and pinned Xeon 8370C CPU.
 Across three hardest-ten batches, the median fell from 108.328 to 92.779
 seconds (`14.4%`), with identical ER/EP/ED output. Fresh-process medians fell
