@@ -1,0 +1,256 @@
+name: Python fast rater
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  RUSTUP_TOOLCHAIN: 1.97.1
+
+concurrency:
+  group: python-fast-rater-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-quality:
+    name: Source quality and API contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up CPython 3.11
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run focused Clippy gate
+        run: >-
+          cargo clippy --locked
+          --package sukaku-forge-classic-rater
+          --package sukaku-forge-python
+          --all-targets -- -D warnings
+
+      - name: Run focused Rust tests
+        run: >-
+          cargo test --locked
+          --package sukaku-forge-classic-rater
+          --package sukaku-forge-python
+          --all-targets
+
+      - name: Test distribution validator
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: >-
+          python -m unittest
+          scripts/test_validate_python_distribution.py
+          scripts/test_benchmark_python_rater.py
+
+      - name: Build development extension and test Python API
+        shell: bash
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/sukaku-forge-python-quality"
+          python -m venv "$venv"
+          source "$venv/bin/activate"
+          python -m pip install "maturin==1.14.1"
+          python -m maturin develop --locked --profile python
+          python -m unittest discover -s python/tests -v
+          python -m pip check
+
+  wheels:
+    name: ${{ matrix.name }} wheel
+    needs: source-quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: "off"
+            container: "off"
+            artifact: sukaku-forge-python-wheel-windows-x64
+            platform: windows
+          - name: manylinux2014 x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2014"
+            container: quay.io/pypa/manylinux2014_x86_64@sha256:0a42cb7e5f4ba6bbfb8d0a86d1aab0c8876ba9c3be16bd99360ae42bf010ec77
+            artifact: sukaku-forge-python-wheel-manylinux2014-x86_64
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up CPython 3.11
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Build CPython 3.11+ abi3 wheel
+        uses: PyO3/maturin-action@b1bd829e37fef14c63f19162034228a2f3dc1021 # v1.50.0
+        with:
+          maturin-version: v1.14.1
+          rust-toolchain: 1.97.1
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          container: ${{ matrix.container }}
+          args: >-
+            --locked
+            --profile python
+            --out dist
+            --compatibility pypi
+
+      - name: Validate wheel contents and platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          test "${#wheels[@]}" -eq 1
+          workspace_version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          python scripts/validate-python-distribution.py \
+            "$workspace_version" \
+            --kind wheel \
+            --platform '${{ matrix.platform }}' \
+            "${wheels[0]}"
+
+      - name: Smoke-test clean wheel install
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sukaku-forge-wheel-smoke"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke/Scripts/python.exe"
+          else
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke/bin/python"
+          fi
+          wheel=$(find dist -maxdepth 1 -type f -name '*.whl' -print)
+          test -n "$wheel"
+          "$smoke_python" -m pip install --no-index --no-deps "$wheel"
+          "$smoke_python" -c "import sukaku_forge"
+          "$smoke_python" -m unittest discover -s python/tests -v
+          "$smoke_python" -m pip check
+
+      - name: Set up CPython 3.14
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.14"
+
+      - name: Smoke-test abi3 wheel on CPython 3.14
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sukaku-forge-wheel-smoke-314"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke-314/Scripts/python.exe"
+          else
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke-314/bin/python"
+          fi
+          wheel=$(find dist -maxdepth 1 -type f -name '*.whl' -print)
+          test -n "$wheel"
+          "$smoke_python" -m pip install --no-index --no-deps "$wheel"
+          "$smoke_python" -c "import sukaku_forge"
+          "$smoke_python" -m unittest discover -s python/tests -v
+          "$smoke_python" -m pip check
+
+      - name: Upload wheel
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  sdist:
+    name: Source distribution
+    needs: source-quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up CPython 3.11
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.97.1
+
+      - name: Build source distribution
+        uses: PyO3/maturin-action@b1bd829e37fef14c63f19162034228a2f3dc1021 # v1.50.0
+        with:
+          command: sdist
+          maturin-version: v1.14.1
+          rust-toolchain: 1.97.1
+          args: --out dist
+
+      - name: Validate source distribution
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(dist/*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          workspace_version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          python scripts/validate-python-distribution.py \
+            "$workspace_version" \
+            --kind sdist \
+            "${archives[0]}"
+
+      - name: Smoke-test clean source install
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sukaku-forge-sdist-smoke"
+          smoke_python="$RUNNER_TEMP/sukaku-forge-sdist-smoke/bin/python"
+          archive=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print)
+          test -n "$archive"
+          "$smoke_python" -m pip install "$archive"
+          "$smoke_python" -c "import sukaku_forge"
+          "$smoke_python" -m unittest discover -s python/tests -v
+          "$smoke_python" -m pip check
+
+      - name: Upload source distribution
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sukaku-forge-python-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

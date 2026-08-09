@@ -1,8 +1,9 @@
 # Corrected SE 1.2.1-derived classic rater
 
-`sukaku-forge-rate` is a separate headless product for maximum-throughput
-rating of ordinary 9×9 Sudoku. It deliberately does not expose variants,
-Revised ratings, hint presentation, all-hints search, sessions, Tauri or WASM.
+`sukaku-forge-rate` and the native `sukaku_forge` Python package form a
+separate headless product for maximum-throughput rating of ordinary 9×9
+Sudoku. They deliberately do not expose variants, Revised ratings, hint
+presentation, all-hints search, sessions, Tauri or WASM.
 
 ## Baseline and correctness policy
 
@@ -83,9 +84,20 @@ same portable archives without rebuilding a functionally unchanged GUI:
 - `sukaku-forge-rate-<version>-x86_64-pc-windows-msvc.zip`;
 - `sukaku-forge-rate-<version>-x86_64-unknown-linux-musl.tar.gz`, containing a
   statically linked Linux x64 binary;
-- `sukaku-forge-rate-<version>-SHA256SUMS.txt`, covering both archives.
+- `sukaku_forge-<version>-cp311-abi3-win_amd64.whl`, for CPython 3.11+ on
+  Windows x64;
+- `sukaku_forge-<version>-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl`,
+  for CPython 3.11+ on manylinux2014-compatible x86_64 systems;
+- `sukaku_forge-<version>.tar.gz`, the Python source distribution;
+- `sukaku-forge-rate-<version>-SHA256SUMS.txt`, covering both CLI archives,
+  both wheels, and the source distribution.
 
-Each archive includes the executable, `LICENSE` and this usage document.
+Each CLI archive includes the executable, `LICENSE` and this usage document.
+The wheels contain the native extension and typed Python facade; installing a
+matching wheel does not require a Rust toolchain or the standalone CLI. The
+Python distribution is named `sukaku-forge`, while callers import
+`sukaku_forge`. Python artifacts are attached to GitHub Releases; they are not
+currently published to PyPI.
 
 Build the portable maximum-optimization profile:
 
@@ -136,9 +148,10 @@ A valid `--threads=N` value does not parallelize a single positional puzzle;
 the value is still parsed and range-checked. Empty lines remain ignored, and
 physical line numbers in errors still include them.
 
-This option was added after the `rater-v0.7.0` tag. The current development
-source still reports workspace version `0.7.0`, but the published 0.7.0 rater
-archives do not contain batch parallelism.
+This option and the native Python package were added after the `rater-v0.7.0`
+tag. The current development source, CLI, and Python `__version__` still report
+workspace version `0.7.0`, but the published 0.7.0 rater assets contain neither
+feature. Both will first ship in a subsequent rater release.
 
 Unique Loops (including Unique Rectangles) and Bivalue Universal Grave (BUG)
 assume that the puzzle has exactly one solution. They are disabled by default:
@@ -156,6 +169,91 @@ The supported input contract covers unsolved 81-character value grids. The old
 serate formatter emitted a Java numeric-conversion artifact for an already
 solved grid; this focused product normalizes that non-rating case to
 `0.0/0.0/0.0`.
+
+### Native Python package
+
+The unreleased `sukaku_forge` package is a PyO3 extension plus a typed Python
+facade for Python 3.11 or newer. It calls `ClassicRater` in the Rust library
+directly in the embedding process; it never launches the CLI or parses
+subprocess output.
+
+Install from a source checkout with a Rust toolchain:
+
+```sh
+python -m pip install .
+```
+
+Alternatively, download the matching Windows x64 or manylinux2014 x86_64 wheel
+from a future rater release and install the file directly:
+
+```sh
+python -m pip install sukaku_forge-X.Y.Z-cp311-abi3-win_amd64.whl
+```
+
+The `cp311-abi3` wheels support CPython 3.11 and newer on their named platform
+and architecture. Other supported build hosts can install the source
+distribution or checkout when a Rust compiler is available.
+
+The complete public API is `ClassicRater`, `Rating`, `rate`, `rate_many`,
+`MAX_THREADS`, `SukakuForgeError`, `RaterError`, `InvalidPuzzleError`, and
+`__version__`:
+
+```python
+from sukaku_forge import ClassicRater, rate_many
+
+rater = ClassicRater(threads=8, allow_uniqueness=False)
+ratings = rater.rate_many(puzzles)
+
+print(ratings[0].er)        # exact Decimal
+print(ratings[0].er_tenths) # exact integer
+
+# Equivalent convenience call with a short-lived rater:
+ratings = rate_many(puzzles, threads=8)
+```
+
+`Rating` is immutable. Its `er`, `ep`, and `ed` properties are exact
+`Decimal` values, while `er_tenths`, `ep_tenths`, and `ed_tenths` expose the
+same values as integers. `rate()` rates one puzzle; a reusable `ClassicRater`
+avoids rebuilding the Python-side configuration for repeated calls.
+
+`threads` defaults to `1` and accepts `1` through `MAX_THREADS` (`256`). The
+native rating call releases the Python interpreter lock, including while an
+in-memory batch uses its Rust workers. Results preserve input order. If
+several entries are invalid, `InvalidPuzzleError.index` identifies the
+earliest zero-based input position deterministically; it is `None` for
+`rate()`. The exception derives from both `ValueError` and `RaterError`, while
+`RaterError` derives from `SukakuForgeError`.
+
+`rate_many` accepts an iterable of strings but eagerly materializes it before
+native rating begins. An empty iterable returns `[]`. There is no streaming
+Python API, so callers should split very large or unbounded sources into
+bounded batches. Native calls have no cancellation or timeout; callers that
+need a hard deadline should isolate the work in a process. Non-string entries
+raise `TypeError` before native work begins. As in the CLI, Unique Loops and
+BUG remain disabled unless `allow_uniqueness=True` is explicitly selected for
+puzzles known to have one solution.
+
+For local extension development, use the repository-pinned Maturin version in
+an activated Python 3.11+ virtual environment:
+
+```sh
+python -m pip install maturin==1.14.1
+python -m maturin develop --profile python --locked
+python -m unittest discover -s python/tests -v
+python -m pip check
+```
+
+The `python` Cargo profile retains the CLI rater profile's optimization level,
+fat LTO, and single codegen unit. It changes `panic = "abort"` to
+`panic = "unwind"` so an unexpected Rust panic can be translated into a Python
+exception rather than terminating the embedding interpreter.
+
+The exact merge, version-bump, tagging, artifact, and post-publication steps
+are maintained in the
+[release checklist](https://github.com/SlowLarry/sukaku-forge/blob/main/docs/RELEASING.md).
+Rater-only milestones use `rater-v<version>`; pushing that tag drives the
+validated release workflow, so a GitHub Release should not be created
+manually.
 
 Build and run the source-oracle gate with a checkout that contains the pinned
 commit:
@@ -311,6 +409,33 @@ median was 40.955 seconds (0.244 puzzles/second), a 2.951x speedup, a 66.1%
 reduction in wall time, and 73.8% parallel efficiency. Every complete ordered
 output stream matched exactly. This Windows-host measurement is a whole-machine
 batch result, not a pinned single-puzzle or cross-machine claim.
+
+### Native Python integration measurement
+
+The direct PyO3 API can be compared with that same portable CLI under an
+identical batch policy:
+
+```sh
+python scripts/benchmark-python-rater.py \
+  --rater target/rater/sukaku-forge-rate \
+  --threads 4 --runs 3 --start 1 --limit 10 \
+  --json-out target/benchmarks/python-rater-parallel-4-runs3.json
+```
+
+Append `.exe` to the rater path on Windows.
+
+On 2026-08-09, three alternating pairs on the four-logical-CPU Windows host
+measured CLI times of 43.793, 55.062, and 75.520 seconds and Python times of
+43.236, 57.414, and 75.794 seconds. Median throughput was 0.182 puzzles/second
+for the CLI and 0.174 puzzles/second for Python. The paired Python/CLI ratios
+were 0.987x, 1.043x, and 1.004x; their 1.004x median represents 0.4% observed
+Python overhead. Every ordered rating stream was identical.
+
+The paired ratio is the primary integration comparison because the machine
+slowed substantially across the sample. The CLI ran in a fresh process each
+time, while the Python process and `ClassicRater` were reused. This was a
+small, no-explicit-warm-up whole-machine batch sample, not a single-puzzle,
+cross-machine, or statistically robust overhead claim.
 
 Published ratings are comparison data rather than a pass/fail oracle: the
 corrected rater, its default-off uniqueness techniques, and later source

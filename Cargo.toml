@@ -7,6 +7,7 @@ members = [
     "crates/app",
     "crates/wasm-api",
     "crates/cli",
+    "crates/python-rater",
 ]
 resolver = "3"
 
@@ -31,4 +32,15 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = "symbols"
+
+# Native Python extensions share the rater's optimized kernel, but must keep
+# unwinding enabled so an unexpected Rust panic can become a Python exception
+# instead of terminating the embedding interpreter.
+[profile.python]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
 strip = "symbols"
