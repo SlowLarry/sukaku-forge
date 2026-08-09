@@ -111,8 +111,34 @@ layout:
 ER/EP/ED
 ```
 
-Use `--format='%g ED=%r/%p/%d'` when the input grid should be echoed. Supported
+Use `--format="%g ED=%r/%p/%d"` when the input grid should be echoed. Supported
 substitutions are `%g`, `%r`, `%p`, `%d` and `%%`.
+
+### Batch parallelism
+
+Stdin batches use one worker by default, preserving the historical execution
+and output contract. Pass `--threads=N`, from `1` through `256`, to rate
+independent puzzles concurrently:
+
+```sh
+sukaku-forge-rate --threads=8 < puzzles.txt
+```
+
+Only puzzle-level work is parallel. Every puzzle creates isolated grid and
+chain-search state, while the ordered search within each puzzle remains
+single-threaded. A bounded coordinator keeps at most twice the requested
+worker count submitted but not emitted. Completed ratings are buffered within
+that window and written by the main thread in the original nonempty-line
+order. If several puzzles are invalid, the error for the earliest physical
+input line wins deterministically, after any successful earlier output.
+
+A valid `--threads=N` value does not parallelize a single positional puzzle;
+the value is still parsed and range-checked. Empty lines remain ignored, and
+physical line numbers in errors still include them.
+
+This option was added after the `rater-v0.7.0` tag. The current development
+source still reports workspace version `0.7.0`, but the published 0.7.0 rater
+archives do not contain batch parallelism.
 
 Unique Loops (including Unique Rectangles) and Bivalue Universal Grave (BUG)
 assume that the puzzle has exactly one solution. They are disabled by default:
@@ -258,6 +284,34 @@ python3 scripts/benchmark-hard-corpus.py \
   --json-out target/benchmarks/hard-corpus-first10.json
 ```
 
+The legacy command above remains a one-worker measurement. To compare
+whole-machine batch throughput, run paired sequential and parallel passes over
+the same ordered slice:
+
+```sh
+python3 scripts/benchmark-hard-corpus.py \
+  --rater target/rater/sukaku-forge-rate \
+  --start 1 --limit 10 \
+  --parallel-threads 4 --runs 3 \
+  --json-out target/benchmarks/hard-corpus-parallel-4-runs3.json
+```
+
+Choose a worker count no greater than the CPUs available to the process. The
+harness accepts timings only after every run produces exactly the same complete
+ordered stdout as the single-worker baseline. Parallel comparison runs inherit
+the machine's available CPU affinity and measure batch throughput, not
+single-puzzle latency; they are therefore separate from the pinned one-core
+figures above.
+
+The portable fat-LTO development executable was measured on 2026-08-09 with
+inherited affinity across four logical CPUs, default-off uniqueness, and three
+alternating fresh-process pairs over rows 1 through 10.
+The one-worker median was 120.878 seconds (0.083 puzzles/second); the four-worker
+median was 40.955 seconds (0.244 puzzles/second), a 2.951x speedup, a 66.1%
+reduction in wall time, and 73.8% parallel efficiency. Every complete ordered
+output stream matched exactly. This Windows-host measurement is a whole-machine
+batch result, not a pinned single-puzzle or cross-machine claim.
+
 Published ratings are comparison data rather than a pass/fail oracle: the
 corrected rater, its default-off uniqueness techniques, and later source
 versions can intentionally produce different ratings.
@@ -279,7 +333,8 @@ Further work may replace more implication construction, workspaces and caches.
 Each change remains
 behind the corrected corpus plus its pinned SE 1.2.1 baselines and is measured
 independently in portable and `target-cpu=native` builds. Multithreaded root
-search remains deferred.
+search within one puzzle remains deferred; independent stdin puzzles can use
+the bounded `--threads=N` batch scheduler described above.
 
 The protected 11.8 puzzle is never part of ordinary tests or benchmarks. It
 retains the existing explicit major-milestone, one-run, one-copy gate.
