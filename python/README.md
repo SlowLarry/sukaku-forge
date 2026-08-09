@@ -6,11 +6,10 @@ start the command-line executable or parse subprocess output.
 
 It requires Python 3.11 or newer.
 
-This integration is currently unreleased. It was added after the
-`rater-v0.7.0` tag; the source package and `sukaku_forge.__version__` still use
-the workspace version `0.7.0`, but the published 0.7.0 assets do not contain a
-Python package. Wheels and the source distribution will first appear in a
-subsequent rater release.
+The native Python package first ships in `rater-v0.8.0`. Its version is
+inherited from the Rust workspace, so the 0.8.0 distributions report
+`sukaku_forge.__version__ == "0.8.0"`. Published `rater-v0.7.0` assets do not
+contain a Python package.
 
 ## Install
 
@@ -19,9 +18,9 @@ The distribution is named `sukaku-forge`; the import package is
 installs `sukaku-forge-rate`, and the CLI archives do not contain the Python
 package.
 
-The project is not currently published to PyPI. Until a rater release includes
-the package, install from a source checkout. After that release, download a
-wheel or sdist from GitHub Releases and pass its local filename to `pip`.
+The project is not published to PyPI. Install from a source checkout, or
+download a wheel or sdist from GitHub Releases and pass its local filename to
+`pip`.
 
 ### From the current source checkout
 
@@ -42,7 +41,8 @@ python -c "import sukaku_forge; print(sukaku_forge.__version__)"
 
 ### From a GitHub Release wheel
 
-Future rater releases attach two CPython ABI-stable wheels:
+Rater releases starting with `rater-v0.8.0` attach two CPython ABI-stable
+wheels:
 
 - `sukaku_forge-<version>-cp311-abi3-win_amd64.whl` for Windows x64;
 - `sukaku_forge-<version>-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl`

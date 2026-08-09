@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "sukaku-forge"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sukaku-forge-core",
  "sukaku-forge-engine",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "sukaku-forge-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "sukaku-forge-classic-rater"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sukaku-forge-core",
  "sukaku-forge-engine",
@@ -203,18 +203,18 @@ dependencies = [
 
 [[package]]
 name = "sukaku-forge-core"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "sukaku-forge-engine"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sukaku-forge-core",
 ]
 
 [[package]]
 name = "sukaku-forge-presentation"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "sukaku-forge-python"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "pyo3",
  "sukaku-forge-classic-rater",
@@ -232,7 +232,7 @@ dependencies = [
 
 [[package]]
 name = "sukaku-forge-wasm-api"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sukaku-forge-app",
  "wasm-bindgen",

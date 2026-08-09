@@ -148,10 +148,9 @@ A valid `--threads=N` value does not parallelize a single positional puzzle;
 the value is still parsed and range-checked. Empty lines remain ignored, and
 physical line numbers in errors still include them.
 
-This option and the native Python package were added after the `rater-v0.7.0`
-tag. The current development source, CLI, and Python `__version__` still report
-workspace version `0.7.0`, but the published 0.7.0 rater assets contain neither
-feature. Both will first ship in a subsequent rater release.
+Deterministic `--threads` batch scheduling and the native Python package first
+ship in `rater-v0.8.0`; the CLI and package report workspace version `0.8.0`.
+Published `rater-v0.7.0` assets contain neither feature.
 
 Unique Loops (including Unique Rectangles) and Bivalue Universal Grave (BUG)
 assume that the puzzle has exactly one solution. They are disabled by default:
@@ -172,10 +171,10 @@ solved grid; this focused product normalizes that non-rating case to
 
 ### Native Python package
 
-The unreleased `sukaku_forge` package is a PyO3 extension plus a typed Python
-facade for Python 3.11 or newer. It calls `ClassicRater` in the Rust library
-directly in the embedding process; it never launches the CLI or parses
-subprocess output.
+Starting with `rater-v0.8.0`, the `sukaku_forge` package is a PyO3 extension
+plus a typed Python facade for Python 3.11 or newer. It calls `ClassicRater`
+in the Rust library directly in the embedding process; it never launches the
+CLI or parses subprocess output.
 
 Install from a source checkout with a Rust toolchain:
 
@@ -184,7 +183,7 @@ python -m pip install .
 ```
 
 Alternatively, download the matching Windows x64 or manylinux2014 x86_64 wheel
-from a future rater release and install the file directly:
+from `rater-v0.8.0` or a later rater release and install the file directly:
 
 ```sh
 python -m pip install sukaku_forge-X.Y.Z-cp311-abi3-win_amd64.whl
