@@ -1,2 +1,10 @@
 /target/
 *.profraw
+
+# Python development and Maturin build outputs.
+.venv/
+__pycache__/
+*.py[cod]
+/dist/
+/python/sukaku_forge/_native*.pyd
+/python/sukaku_forge/_native*.so

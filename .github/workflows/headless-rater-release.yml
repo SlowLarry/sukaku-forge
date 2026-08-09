@@ -12,13 +12,13 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: Existing v-prefixed or rater-v-prefixed SemVer release tag
+        description: Existing stable or numbered alpha/beta/rc v-prefixed or rater-v-prefixed release tag
         required: true
         type: string
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing v-prefixed or rater-v-prefixed SemVer release tag
+        description: Existing stable or numbered alpha/beta/rc v-prefixed or rater-v-prefixed release tag
         required: true
         type: string
 
@@ -90,7 +90,7 @@ jobs:
               r"^v(0|[1-9][0-9]*)\."
               r"(0|[1-9][0-9]*)\."
               r"(0|[1-9][0-9]*)"
-              r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+              r"(?:-(?:alpha|beta|rc)[.-]?(?:0|[1-9][0-9]*))?"
               r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
           )
           if tag.startswith("rater-v"):
@@ -101,8 +101,8 @@ jobs:
               rater_only = False
           if not semver.fullmatch(version_tag):
               raise SystemExit(
-                  "release tag is not valid v-prefixed or rater-v-prefixed "
-                  f"SemVer: {tag!r}"
+                  "release tag is not a supported stable or numbered alpha/beta/rc "
+                  f"v-prefixed or rater-v-prefixed SemVer: {tag!r}"
               )
           if event_name == "push" and not rater_only:
               raise SystemExit("the direct tag trigger accepts only rater-v tags")
@@ -193,15 +193,41 @@ jobs:
           if not matching_releases and event_name == "push" and rater_only:
               marker = "<!-- sukaku-forge-fast-classic-rater -->"
               common_notes = (
-                  "Portable Windows x64 and static Linux x64 archives, plus "
-                  "SHA-256 checksums, are attached by this workflow.\n\n"
+                  "Portable Windows x64 and static Linux x64 CLI archives, native "
+                  "CPython 3.11+ wheels for Windows x64 and manylinux2014 x86_64, "
+                  "a Python source distribution, and SHA-256 checksums are attached "
+                  "by this workflow.\n\n"
                   "Uniqueness-dependent techniques are disabled by default. Pass "
                   "`--allow-uniqueness` only for puzzles known to have exactly one "
-                  "solution. These assets use the portable fat-LTO `rater` profile; "
-                  "`make build-rater-native` remains available for maximum local "
-                  "CPU tuning."
+                  "solution. CLI archives use the portable fat-LTO, panic-abort "
+                  "`rater` profile; Python distributions use the optimized fat-LTO, "
+                  "unwind-enabled `python` profile. `make build-rater-native` remains "
+                  "available for maximum local CPU tuning."
               )
-              if version == "0.7.0":
+              if version == "0.8.0":
+                  release_notes = (
+                      "This is a rater-only release. The published desktop GUI "
+                      "remains at v0.5.0 because this milestone contains no "
+                      "GUI functionality changes.\n\n"
+                      "Highlights:\n\n"
+                      "- deterministic, bounded `--threads=N` parallelism for "
+                      "independent stdin puzzles, with ordered output and errors;\n"
+                      "- an in-process `sukaku_forge` PyO3 API with immutable exact "
+                      "ratings, deterministic batches, and Python type information;\n"
+                      "- CPython 3.11+ ABI-stable Windows x64 and manylinux2014 "
+                      "x86_64 wheels plus a Python source distribution containing "
+                      "the required local Rust crates; and\n"
+                      "- cross-platform API, wheel, source-distribution, and release "
+                      "artifact validation.\n\n"
+                      "On the documented four-logical-CPU Windows sample, four-worker "
+                      "CLI batch throughput was 2.951x the one-worker baseline over "
+                      "the first ten retained hard-corpus puzzles. Three paired "
+                      "four-worker measurements put median observed Python binding "
+                      "overhead at 0.4%. Every compared ordered rating stream matched "
+                      "exactly. See `docs/CLASSIC_RATER.md` for the methodology and "
+                      "caveats.\n\n"
+                  )
+              elif version == "0.7.0":
                   release_notes = (
                       "This is a rater-only release. The published desktop GUI "
                       "remains at v0.5.0 because this milestone contains no "
@@ -334,6 +360,11 @@ jobs:
           toolchain: 1.97.1
           components: rustfmt, clippy
 
+      - name: Set up CPython 3.11
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -343,6 +374,7 @@ jobs:
           --package sukaku-forge-core
           --package sukaku-forge-engine
           --package sukaku-forge-classic-rater
+          --package sukaku-forge-python
           --all-targets -- -D warnings
 
       - name: Run focused tests
@@ -351,6 +383,7 @@ jobs:
           --package sukaku-forge-core
           --package sukaku-forge-engine
           --package sukaku-forge-classic-rater
+          --package sukaku-forge-python
           --all-targets
 
       - name: Test benchmark and oracle policy scripts
@@ -358,6 +391,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           python3 -m unittest
+          scripts/test_validate_python_distribution.py
+          scripts/test_benchmark_python_rater.py
           scripts/test_benchmark_classic_rater.py
           scripts/test_benchmark_hard_corpus.py
           scripts/test_hard_puzzle_corpus.py
@@ -503,12 +538,196 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  python-wheels:
+    name: Build Python ${{ matrix.name }} wheel
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            manylinux: "off"
+            container: "off"
+            artifact: fast-classic-rater-python-wheel-windows-x64
+            platform: windows
+          - name: manylinux2014 x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            manylinux: "2014"
+            container: quay.io/pypa/manylinux2014_x86_64@sha256:0a42cb7e5f4ba6bbfb8d0a86d1aab0c8876ba9c3be16bd99360ae42bf010ec77
+            artifact: fast-classic-rater-python-wheel-manylinux2014-x86_64
+            platform: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up CPython 3.11
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Build CPython 3.11+ abi3 wheel
+        uses: PyO3/maturin-action@b1bd829e37fef14c63f19162034228a2f3dc1021 # v1.50.0
+        with:
+          maturin-version: v1.14.1
+          rust-toolchain: 1.97.1
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          container: ${{ matrix.container }}
+          args: >-
+            --locked
+            --profile python
+            --out dist
+            --compatibility pypi
+
+      - name: Validate release wheel contents and platform
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          test "${#wheels[@]}" -eq 1
+          python scripts/validate-python-distribution.py \
+            "$RELEASE_VERSION" \
+            --kind wheel \
+            --platform '${{ matrix.platform }}' \
+            "${wheels[0]}"
+
+      - name: Smoke-test clean wheel install
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sukaku-forge-wheel-smoke"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke/Scripts/python.exe"
+          else
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke/bin/python"
+          fi
+          wheel=$(find dist -maxdepth 1 -type f -name '*.whl' -print)
+          test -n "$wheel"
+          "$smoke_python" -m pip install --no-index --no-deps "$wheel"
+          "$smoke_python" -c "import sukaku_forge"
+          "$smoke_python" -m unittest discover -s python/tests -v
+          "$smoke_python" -m pip check
+
+      - name: Set up CPython 3.14
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.14"
+
+      - name: Smoke-test abi3 wheel on CPython 3.14
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sukaku-forge-wheel-smoke-314"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke-314/Scripts/python.exe"
+          else
+            smoke_python="$RUNNER_TEMP/sukaku-forge-wheel-smoke-314/bin/python"
+          fi
+          wheel=$(find dist -maxdepth 1 -type f -name '*.whl' -print)
+          test -n "$wheel"
+          "$smoke_python" -m pip install --no-index --no-deps "$wheel"
+          "$smoke_python" -c "import sukaku_forge"
+          "$smoke_python" -m unittest discover -s python/tests -v
+          "$smoke_python" -m pip check
+
+      - name: Upload Python wheel
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  python-sdist:
+    name: Build Python source distribution
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up CPython 3.11
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.97.1
+
+      - name: Build source distribution
+        uses: PyO3/maturin-action@b1bd829e37fef14c63f19162034228a2f3dc1021 # v1.50.0
+        with:
+          command: sdist
+          maturin-version: v1.14.1
+          rust-toolchain: 1.97.1
+          args: --out dist
+
+      - name: Validate release source distribution
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(dist/*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          python scripts/validate-python-distribution.py \
+            "$RELEASE_VERSION" \
+            --kind sdist \
+            "${archives[0]}"
+
+      - name: Smoke-test clean source install
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/sukaku-forge-sdist-smoke"
+          smoke_python="$RUNNER_TEMP/sukaku-forge-sdist-smoke/bin/python"
+          archive=$(find dist -maxdepth 1 -type f -name '*.tar.gz' -print)
+          test -n "$archive"
+          "$smoke_python" -m pip install "$archive"
+          "$smoke_python" -c "import sukaku_forge"
+          "$smoke_python" -m unittest discover -s python/tests -v
+          "$smoke_python" -m pip check
+
+      - name: Upload Python source distribution
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fast-classic-rater-python-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    name: Attach raters to GitHub release
+    name: Attach rater artifacts to GitHub release
     needs:
       - prepare
       - validate
       - build
+      - python-wheels
+      - python-sdist
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -531,9 +750,22 @@ jobs:
           linux="sukaku-forge-rate-$VERSION-x86_64-unknown-linux-musl.tar.gz"
           checksums="sukaku-forge-rate-$VERSION-SHA256SUMS.txt"
           cd dist
+          shopt -s nullglob
+          python_windows=(sukaku_forge-*-cp311-abi3-win_amd64.whl)
+          python_linux=(sukaku_forge-*-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl)
+          python_sdist=(sukaku_forge-*.tar.gz)
+          test "${#python_windows[@]}" -eq 1
+          test "${#python_linux[@]}" -eq 1
+          test "${#python_sdist[@]}" -eq 1
           test -f "$windows"
           test -f "$linux"
-          sha256sum "$windows" "$linux" > "$checksums"
+          sha256sum \
+            "$windows" \
+            "$linux" \
+            "${python_windows[0]}" \
+            "${python_linux[0]}" \
+            "${python_sdist[0]}" \
+            > "$checksums"
 
       - name: Validate and update exact release
         env:
@@ -573,7 +805,7 @@ jobs:
               r"v(0|[1-9][0-9]*)\."
               r"(0|[1-9][0-9]*)\."
               r"(0|[1-9][0-9]*)"
-              r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+              r"(?:-(?:alpha|beta|rc)[.-]?(?:0|[1-9][0-9]*))?"
               r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?",
               version_tag,
           ):
@@ -724,15 +956,38 @@ jobs:
               raise SystemExit("exact release returned an invalid draft state")
           marker = "<!-- sukaku-forge-fast-classic-rater -->"
 
+          dist = pathlib.Path("dist")
+
+          def exactly_one_local(pattern, label):
+              matches = sorted(path for path in dist.glob(pattern) if path.is_file())
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"expected exactly one {label}, found {list(map(str, matches))}"
+                  )
+              return matches[0].name
+
           windows = f"sukaku-forge-rate-{version}-x86_64-pc-windows-msvc.zip"
           linux = f"sukaku-forge-rate-{version}-x86_64-unknown-linux-musl.tar.gz"
+          python_windows = exactly_one_local(
+              "sukaku_forge-*-cp311-abi3-win_amd64.whl", "Windows Python wheel"
+          )
+          python_linux = exactly_one_local(
+              "sukaku_forge-*-cp311-abi3-"
+              "manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+              "manylinux Python wheel",
+          )
+          python_sdist = exactly_one_local(
+              "sukaku_forge-*.tar.gz", "Python source distribution"
+          )
           checksums = f"sukaku-forge-rate-{version}-SHA256SUMS.txt"
           asset_descriptions = [
               (windows, "application/zip"),
               (linux, "application/gzip"),
+              (python_windows, "application/zip"),
+              (python_linux, "application/zip"),
+              (python_sdist, "application/gzip"),
               (checksums, "text/plain; charset=utf-8"),
           ]
-          dist = pathlib.Path("dist")
           expected_paths = {dist / name for name, _ in asset_descriptions}
           actual_paths = {path for path in dist.iterdir() if path.is_file()}
           if actual_paths != expected_paths:
@@ -931,13 +1186,16 @@ jobs:
                   f"{marker}\n"
                   "## Fast Classic rater\n\n"
                   "Portable command-line builds for rating ordinary 9×9 Classic Sudoku "
-                  "are attached for Windows x64 (MSVC) and Linux x64 (static musl), "
-                  "together with SHA-256 checksums.\n\n"
+                  "are attached for Windows x64 (MSVC) and Linux x64 (static musl). "
+                  "Native CPython 3.11+ wheels for Windows x64 and manylinux2014 "
+                  "x86_64, a Python source distribution, and SHA-256 checksums are "
+                  "included as well.\n\n"
                   "Uniqueness-dependent techniques are disabled by default. Pass "
                   "`--allow-uniqueness` only for puzzles known to have exactly one "
-                  "solution. These release assets use the portable fat-LTO `rater` "
-                  "profile; `make build-rater-native` remains available for maximum "
-                  "local CPU tuning."
+                  "solution. CLI archives use the portable fat-LTO, panic-abort "
+                  "`rater` profile; Python distributions use the optimized fat-LTO, "
+                  "unwind-enabled `python` profile. `make build-rater-native` remains "
+                  "available for maximum local CPU tuning."
               )
               body = f"{body.rstrip()}\n\n{section.strip()}\n" if body.strip() else f"{section.strip()}\n"
 

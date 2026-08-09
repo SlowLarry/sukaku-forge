@@ -1,0 +1,43 @@
+[build-system]
+requires = ["maturin==1.14.1"]
+build-backend = "maturin"
+
+[project]
+name = "sukaku-forge"
+description = "Fast, deterministic corrected SE 1.2.1-derived Sudoku ratings"
+readme = "python/README.md"
+requires-python = ">=3.11"
+license = "LGPL-2.1-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Sukaku Forge contributors" }]
+keywords = ["sudoku", "sukaku", "rating", "serate"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Games/Entertainment :: Puzzle Games",
+]
+dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/SlowLarry/sukaku-forge"
+Repository = "https://github.com/SlowLarry/sukaku-forge"
+Issues = "https://github.com/SlowLarry/sukaku-forge/issues"
+
+[tool.maturin]
+manifest-path = "crates/python-rater/Cargo.toml"
+python-source = "python"
+module-name = "sukaku_forge._native"
+bindings = "pyo3"
+features = ["extension-module"]
+strip = true
+profile = "python"
+# Release and checkout builds pass --locked explicitly. Maturin trims unrelated
+# workspace members from sdists, so PEP 517 source builds must be allowed to
+# prune those members from the bundled workspace lockfile.

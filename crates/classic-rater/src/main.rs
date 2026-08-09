@@ -7,11 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 
-use sukaku_forge_classic_rater::ClassicRater;
+use sukaku_forge_classic_rater::{ClassicRater, MAX_THREADS};
 use sukaku_forge_engine::Se121Rating;
 
 const DEFAULT_FORMAT: &str = "%r/%p/%d";
-const MAX_THREADS: usize = 256;
 
 fn main() -> ExitCode {
     match run() {
