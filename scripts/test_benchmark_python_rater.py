@@ -32,9 +32,16 @@ class FakeRating:
 class FakeClassicRater:
     instances: list["FakeClassicRater"] = []
 
-    def __init__(self, *, threads: int, allow_uniqueness: bool) -> None:
+    def __init__(
+        self,
+        *,
+        threads: int,
+        allow_uniqueness: bool,
+        legacy_uniqueness: bool,
+    ) -> None:
         self.threads = threads
         self.allow_uniqueness = allow_uniqueness
+        self.legacy_uniqueness = legacy_uniqueness
         self.calls: list[list[str]] = []
         self.__class__.instances.append(self)
 
@@ -59,6 +66,26 @@ class PythonRaterBenchmarkTests(unittest.TestCase):
             BENCHMARK.cli_command(Path("rate"), 4, True)[-1],
             "--allow-uniqueness",
         )
+        self.assertEqual(
+            BENCHMARK.cli_command(Path("rate"), 4, False, True)[-1],
+            "--legacy-uniqueness",
+        )
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            BENCHMARK.cli_command(Path("rate"), 4, True, True)
+        self.assertEqual(BENCHMARK.uniqueness_mode(arguments), "disabled")
+
+    def test_uniqueness_options_are_mutually_exclusive_and_explicit(self) -> None:
+        corrected = BENCHMARK.parse_arguments(["--allow-uniqueness"])
+        legacy = BENCHMARK.parse_arguments(["--legacy-uniqueness"])
+        self.assertEqual(BENCHMARK.uniqueness_mode(corrected), "corrected")
+        self.assertEqual(BENCHMARK.uniqueness_mode(legacy), "legacy")
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            BENCHMARK.parse_arguments(
+                ["--allow-uniqueness", "--legacy-uniqueness"]
+            )
 
     def test_corpus_and_slice_validation_match_the_retained_corpus(self) -> None:
         document = BENCHMARK.load_corpus(BENCHMARK.DEFAULT_CORPUS)
@@ -285,6 +312,9 @@ class PythonRaterBenchmarkTests(unittest.TestCase):
         self.assertEqual(len(FakeClassicRater.instances), 1)
         self.assertEqual(FakeClassicRater.instances[0].threads, 2)
         self.assertTrue(FakeClassicRater.instances[0].allow_uniqueness)
+        self.assertFalse(FakeClassicRater.instances[0].legacy_uniqueness)
+        self.assertEqual(report["policy"]["uniqueness_mode"], "corrected")
+        self.assertTrue(report["policy"]["uniqueness_enabled"])
         self.assertEqual(report["cli"]["median_elapsed_seconds"], 4.0)
         self.assertEqual(report["python"]["median_elapsed_seconds"], 1.0)
         self.assertEqual(
@@ -302,6 +332,68 @@ class PythonRaterBenchmarkTests(unittest.TestCase):
         )
         self.assertTrue(report["validation"]["exact_ordered_ratings_identical"])
         self.assertEqual(report["validation"]["rating_count"], 1)
+
+    def test_legacy_mode_reaches_cli_and_python_rater(self) -> None:
+        rating = "1.0/1.0/1.0"
+        case = {"expanded_minlex": "." * 81, "rating": rating}
+        document = {"cases_sha256": "a" * 64, "cases": [case]}
+        observed_commands: list[list[str]] = []
+
+        def fake_cli(command: list[str], *_arguments: object) -> dict[str, object]:
+            observed_commands.append(list(command))
+            return {"ratings": [rating], "elapsed_seconds": 1.0}
+
+        def fake_python(*_arguments: object) -> dict[str, object]:
+            return {"ratings": [rating], "elapsed_seconds": 1.0}
+
+        FakeClassicRater.instances.clear()
+        package = SimpleNamespace(ClassicRater=FakeClassicRater)
+        with tempfile.TemporaryDirectory() as directory:
+            corpus = Path(directory) / "corpus.json"
+            corpus.write_text("test corpus", encoding="ascii")
+            rater = Path(directory) / "sukaku-forge-rate"
+            rater.write_bytes(b"test rater")
+            arguments = BENCHMARK.parse_arguments(
+                [
+                    f"--corpus={corpus}",
+                    f"--rater={rater}",
+                    "--limit=1",
+                    "--runs=1",
+                    "--legacy-uniqueness",
+                ]
+            )
+            with (
+                mock.patch.object(BENCHMARK, "load_corpus", return_value=document),
+                mock.patch.object(
+                    BENCHMARK,
+                    "load_python_binding",
+                    return_value=(package, SimpleNamespace(), SimpleNamespace()),
+                ),
+                mock.patch.object(BENCHMARK, "run_cli_once", side_effect=fake_cli),
+                mock.patch.object(
+                    BENCHMARK, "run_python_once", side_effect=fake_python
+                ),
+                mock.patch.object(
+                    BENCHMARK,
+                    "binding_metadata",
+                    return_value={"version": "0.8.0"},
+                ),
+                mock.patch.object(
+                    BENCHMARK,
+                    "machine_metadata",
+                    return_value={"available_cpus": 1},
+                ),
+            ):
+                report = BENCHMARK.run_benchmark(arguments, [0])
+
+        self.assertEqual(len(FakeClassicRater.instances), 1)
+        instance = FakeClassicRater.instances[0]
+        self.assertFalse(instance.allow_uniqueness)
+        self.assertTrue(instance.legacy_uniqueness)
+        self.assertIn("--legacy-uniqueness", observed_commands[0])
+        self.assertNotIn("--allow-uniqueness", observed_commands[0])
+        self.assertEqual(report["policy"]["uniqueness_mode"], "legacy")
+        self.assertTrue(report["policy"]["uniqueness_enabled"])
 
     def test_report_output_includes_throughput_and_ratio(self) -> None:
         report = {

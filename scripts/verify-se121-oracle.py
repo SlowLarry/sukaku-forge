@@ -141,6 +141,7 @@ def validate_corpus(document: dict[str, Any]) -> list[dict[str, str]]:
         puzzle = value.get("puzzle")
         rating = value.get("expected_rating")
         oracle_rating = value.get("expected_oracle_rating", rating)
+        legacy_rating = value.get("expected_legacy_uniqueness_rating")
         if not isinstance(identifier, str) or not identifier:
             raise VerificationError(f"corpus case {index} has no valid id")
         if identifier in identifiers:
@@ -165,14 +166,23 @@ def validate_corpus(document: dict[str, Any]) -> list[dict[str, str]]:
             raise VerificationError(
                 f"corpus case {identifier} has invalid expected oracle rating"
             )
-        validated.append(
-            {
-                "id": identifier,
-                "puzzle": puzzle,
-                "expected_rating": rating,
-                "expected_oracle_rating": oracle_rating,
-            }
-        )
+        if "expected_legacy_uniqueness_rating" in value and (
+            not isinstance(legacy_rating, str)
+            or RATING_PATTERN.fullmatch(legacy_rating) is None
+        ):
+            raise VerificationError(
+                f"corpus case {identifier} has invalid expected legacy "
+                "uniqueness rating"
+            )
+        case = {
+            "id": identifier,
+            "puzzle": puzzle,
+            "expected_rating": rating,
+            "expected_oracle_rating": oracle_rating,
+        }
+        if legacy_rating is not None:
+            case["expected_legacy_uniqueness_rating"] = legacy_rating
+        validated.append(case)
     return validated
 
 
@@ -281,6 +291,42 @@ def main() -> int:
         ]
         raise VerificationError("rating mismatch: " + "; ".join(differences))
 
+    legacy_cases = [
+        case
+        for case in corpus
+        if "expected_legacy_uniqueness_rating" in case
+    ]
+    legacy_ratings: list[str] = []
+    if legacy_cases:
+        legacy_payload = "".join(f"{case['puzzle']}\n" for case in legacy_cases)
+        legacy_command = [
+            str(classic_rater),
+            "--format=%r/%p/%d",
+            "--input=-",
+            "--legacy-uniqueness",
+        ]
+        legacy_ratings = run_rater(
+            legacy_command,
+            legacy_payload,
+            len(legacy_cases),
+            arguments.timeout,
+            "Classic rater (legacy uniqueness)",
+        )
+        expected_legacy_ratings = [
+            case["expected_legacy_uniqueness_rating"] for case in legacy_cases
+        ]
+        if legacy_ratings != expected_legacy_ratings:
+            differences = [
+                f"{case['id']}: legacy uniqueness {actual}, frozen {expected}"
+                for case, actual, expected in zip(
+                    legacy_cases, legacy_ratings, expected_legacy_ratings
+                )
+                if actual != expected
+            ]
+            raise VerificationError(
+                "legacy uniqueness rating mismatch: " + "; ".join(differences)
+            )
+
     intentional_differences = sum(
         expected != oracle
         for expected, oracle in zip(expected_ratings, expected_oracle_ratings)
@@ -289,6 +335,7 @@ def main() -> int:
     print(
         f"verified {len(corpus)} corrected Classic ratings and their "
         f"SE 1.2.1 baselines ({metadata['jar_sha256']}); "
+        f"legacy-uniqueness checks: {len(legacy_cases)}; "
         f"documented bug-fix deltas: {intentional_differences}"
     )
     for case, rating in zip(corpus, classic_ratings):

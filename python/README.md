@@ -6,10 +6,11 @@ start the command-line executable or parse subprocess output.
 
 It requires Python 3.11 or newer.
 
-The native Python package first ships in `rater-v0.8.0`. Its version is
-inherited from the Rust workspace, so the 0.8.0 distributions report
-`sukaku_forge.__version__ == "0.8.0"`. Published `rater-v0.7.0` assets do not
-contain a Python package.
+The native Python package first shipped in `rater-v0.8.0`. That published
+package does not accept `legacy_uniqueness`; the keyword is an unreleased
+addition in the current source tree. The source still inherits workspace
+version `0.8.0`, so a development build reports
+`sukaku_forge.__version__ == "0.8.0"` until the next release is prepared.
 
 ## Install
 
@@ -76,10 +77,10 @@ Everything supported for callers is exported from `sukaku_forge`:
 
 | Name | Contract |
 | --- | --- |
-| `ClassicRater(*, threads=1, allow_uniqueness=False)` | Reusable native rater; `threads` controls `rate_many`. |
+| `ClassicRater(*, threads=1, allow_uniqueness=False, legacy_uniqueness=False)` | Reusable native rater; `threads` controls `rate_many`, and the two uniqueness policies are mutually exclusive. |
 | `Rating` | Immutable ER/EP/ED result with exact decimal and integer-tenths views. |
-| `rate(puzzle, *, allow_uniqueness=False)` | Rate one 81-character value grid with a short-lived rater. |
-| `rate_many(puzzles, *, threads=1, allow_uniqueness=False)` | Materialize and rate an ordered iterable with a short-lived rater. |
+| `rate(puzzle, *, allow_uniqueness=False, legacy_uniqueness=False)` | Rate one 81-character value grid with a short-lived rater. |
+| `rate_many(puzzles, *, threads=1, allow_uniqueness=False, legacy_uniqueness=False)` | Materialize and rate an ordered iterable with a short-lived rater. |
 | `MAX_THREADS` | Maximum accepted worker count, currently `256`. |
 | `SukakuForgeError` | Base class for package-defined errors. |
 | `RaterError` | Native engine or worker failure. |
@@ -178,16 +179,36 @@ Path("ratings.txt").write_text(
 ## Uniqueness-dependent techniques
 
 Unique Loops and BUG are disabled by default because they assume that a puzzle
-has exactly one solution. Enable them explicitly only when that condition is
-known:
+has exactly one solution. The corrected policy is the normal opt-in when that
+condition is known:
 
 ```python
 from sukaku_forge import ClassicRater
 
-rater = ClassicRater(allow_uniqueness=True, threads=8)
+corrected = ClassicRater(allow_uniqueness=True, threads=8)
 ```
 
-The same keyword is accepted by `rate()` and `rate_many()`.
+For comparison with ratings produced by pristine SE 1.2.1 uniqueness code,
+select the legacy audit policy instead:
+
+```python
+legacy_audit = ClassicRater(legacy_uniqueness=True, threads=8)
+```
+
+`legacy_uniqueness=True` restores only the known old defects of the Unique
+Loop and BUG implementations. It does not revert nested-chain, ordering, or
+any other Forge correction, so it is not a general pristine-SE mode. Use it to
+classify historical rating discrepancies, not as the recommended rating
+policy.
+
+`allow_uniqueness` and `legacy_uniqueness` must be actual booleans and cannot
+both be true. The same keywords are accepted by `rate()` and `rate_many()`.
+Reusable raters expose read-only `allow_uniqueness` and `legacy_uniqueness`
+properties that report the selected alternative.
+
+The Python API does not expose solve-path traces. Use
+`sukaku-forge-rate --trace` when the CLI trace's tab-separated `STEP` and
+`RESULT` records are required.
 
 ## Errors
 
@@ -231,6 +252,10 @@ python scripts/benchmark-python-rater.py \
 ```
 
 Append `.exe` to the rater path on Windows.
+
+Add either `--allow-uniqueness` or `--legacy-uniqueness` to compare that policy.
+The harness passes the choice identically to the CLI and Python rater, rejects
+using both, and records `disabled`, `corrected`, or `legacy` in the report.
 
 On 2026-08-09, CPython 3.13.7 on a four-logical-CPU Windows 10 host produced
 these results for the first ten retained hard-corpus puzzles with uniqueness

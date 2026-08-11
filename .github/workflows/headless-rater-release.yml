@@ -199,7 +199,10 @@ jobs:
                   "by this workflow.\n\n"
                   "Uniqueness-dependent techniques are disabled by default. Pass "
                   "`--allow-uniqueness` only for puzzles known to have exactly one "
-                  "solution. CLI archives use the portable fat-LTO, panic-abort "
+                  "solution; `--legacy-uniqueness` is an audit-only reproduction "
+                  "of the pristine SE 1.2.1 Unique Loop and BUG defects. The CLI's "
+                  "opt-in `--trace` mode emits deterministic selected-path STEP and "
+                  "RESULT records. CLI archives use the portable fat-LTO, panic-abort "
                   "`rater` profile; Python distributions use the optimized fat-LTO, "
                   "unwind-enabled `python` profile. `make build-rater-native` remains "
                   "available for maximum local CPU tuning."
@@ -467,6 +470,7 @@ jobs:
           set -euo pipefail
           solved=123456789456789123789123456214365897365897214897214365531642978642978531978531642
           bug=1.3.5..8...67.9.2.............3....7.6.......8...14..55316...7......8....7....6..
+          ur3=1........4.6.891...89.3...4.....5..1..7....2.6.....37..7..6......2...9.....843.5.
           run_rater() {
             "$RATER_BINARY" "$@" | tr -d '\r'
           }
@@ -474,6 +478,14 @@ jobs:
           test "$(run_rater "$solved")" = "0.0/0.0/0.0"
           test "$(run_rater "$bug")" = "7.1/1.2/1.2"
           test "$(run_rater --allow-uniqueness "$bug")" = "5.7/1.2/1.2"
+          test "$(run_rater --allow-uniqueness "$ur3")" = "7.3/1.2/1.2"
+          test "$(run_rater --legacy-uniqueness "$ur3")" = "8.3/1.2/1.2"
+          corrected_trace="$(run_rater --trace --allow-uniqueness "$ur3")"
+          legacy_trace="$(run_rater --trace --legacy-uniqueness "$ur3")"
+          grep -Fq $'STEP\t4.5\tUnique Rectangle type 3:' <<<"$corrected_trace"
+          grep -Fq $'STEP\t8.3\tCell Forcing Chains:' <<<"$legacy_trace"
+          test "$(tail -n 1 <<<"$corrected_trace")" = $'RESULT\t7.3\t1.2\t1.2\tForcing Chain\tHidden Single\tHidden Single'
+          test "$(tail -n 1 <<<"$legacy_trace")" = $'RESULT\t8.3\t1.2\t1.2\tCell Forcing Chains\tHidden Single\tHidden Single'
 
       - name: Verify static Linux binary
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -1192,7 +1204,10 @@ jobs:
                   "included as well.\n\n"
                   "Uniqueness-dependent techniques are disabled by default. Pass "
                   "`--allow-uniqueness` only for puzzles known to have exactly one "
-                  "solution. CLI archives use the portable fat-LTO, panic-abort "
+                  "solution; `--legacy-uniqueness` is an audit-only reproduction "
+                  "of the pristine SE 1.2.1 Unique Loop and BUG defects. The CLI's "
+                  "opt-in `--trace` mode emits deterministic selected-path STEP and "
+                  "RESULT records. CLI archives use the portable fat-LTO, panic-abort "
                   "`rater` profile; Python distributions use the optimized fat-LTO, "
                   "unwind-enabled `python` profile. `make build-rater-native` remains "
                   "available for maximum local CPU tuning."

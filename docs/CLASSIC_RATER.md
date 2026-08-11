@@ -2,8 +2,10 @@
 
 `sukaku-forge-rate` and the native `sukaku_forge` Python package form a
 separate headless product for maximum-throughput rating of ordinary 9×9
-Sudoku. They deliberately do not expose variants, Revised ratings, hint
-presentation, all-hints search, sessions, Tauri or WASM.
+Sudoku. The CLI can emit a machine-oriented trace of its one selected solving
+path, but the product deliberately does not expose variants, Revised ratings,
+interactive hint presentation, all-hints search, sessions, Tauri or WASM. The
+Python API does not expose traces.
 
 ## Baseline and correctness policy
 
@@ -20,11 +22,13 @@ bytes, SHA-256
 `6bc0cebb8bf89563d97ee1f7f0525c4fd021cdf0f19a0dc05b55d769f2bb4797`.
 Its metadata and a deliberately non-protected baseline corpus live in
 `scripts/se121-oracle.json` and `scripts/se121-classic-corpus.json`. The
-corpus includes a uniqueness-dependent BUG solve, a 7.2 static forcing chain,
-an 8.9 solve beginning with Aligned Pair Exclusion, and 9.3/9.8 Dynamic
-Forcing Chain (+) solves; it is not limited to the cheap direct-technique
-prefix. Each oracle puzzle runs in a fresh JVM so identity hashes cannot leak
-between corpus entries.
+corpus includes a uniqueness-dependent BUG solve, a Unique Rectangle type 3
+correction whose Forge and pristine-oracle ratings are deliberately recorded
+as `7.3/1.2/1.2` and `8.3/1.2/1.2`, a 7.2 static forcing chain, an 8.9 solve
+beginning with Aligned Pair Exclusion, and 9.3/9.8 Dynamic Forcing Chain (+)
+solves; it is not limited to the cheap direct-technique prefix. Each oracle
+puzzle runs in a fresh JVM so identity hashes cannot leak between corpus
+entries.
 
 A separate slow, still non-protected corpus pins AI Escargot at
 `10.5/1.2/1.2`, reaching the original nested-chain tail without making the
@@ -43,9 +47,11 @@ Links, alphabet wings, generalized/variant rules and Revised mode, and retains
 exactly one nested producer at each level 2, 3, 4 and 5. The ordinary rater
 filters the two uniqueness-dependent producers—Unique Loops and BUG—out of
 that registry. Pass `--allow-uniqueness` to restore their original positions
-when rating puzzles that are known to have exactly one solution. When the old
-solver cannot find a hint, ER becomes 20.0 while EP and ED retain their earlier
-values.
+with the corrected implementations when rating puzzles that are known to have
+exactly one solution. Pass `--legacy-uniqueness` only when auditing a rating
+against the pristine SE 1.2.1 Unique Loop and BUG behavior. The two flags are
+mutually exclusive. When the old solver cannot find a hint, ER becomes 20.0
+while EP and ED retain their earlier values.
 
 Correctness takes precedence over reproducing confirmed defects. The focused
 rater currently applies these deliberate corrections:
@@ -59,6 +65,12 @@ rater currently applies these deliberate corrections:
   fixes from [Unique Loop commit `130f0de`](https://github.com/dclamage/SukakuExplainer/commit/130f0de200215377cc685fd5ba869730dc59f919)
   and [BUG commit `c09b7b5`](https://github.com/dclamage/SukakuExplainer/commit/c09b7b5ca0738192f51278fb71926268bfea3092).
 
+`--legacy-uniqueness` changes only that last item: it runs Unique Loops and BUG
+without those two later fixes. It does not reproduce a wholly pristine engine,
+does not undo nested-chain or ordering corrections, and does not change any
+non-uniqueness producer. It exists to classify historical SE 1.2.1 rating
+discrepancies, not as a recommended rating policy.
+
 We intentionally retain the cumulative SE 1.2.1 nested schedule. The
 [1to9only `10a3252` change](https://github.com/1to9only/SukakuExplainer/commit/10a325298db96295fbc6a3ddb14a297e91f95655)
 made inner levels mutually exclusive and warned that ratings may change, but
@@ -70,9 +82,12 @@ That makes even nested inference order dependent on the exact JVM and process
 history. The baseline gate therefore runs the pinned runtime with one fresh
 JVM per puzzle. Corpus entries record the pristine oracle rating and the
 corrected expected rating separately when a bug fix intentionally changes
-ER/EP/ED. Expanding that corpus—especially for nested levels 2–5—is a release
-gate. Deterministic step/effect/state traces remain stronger regression gates
-on fixtures where the old oracle is stable.
+ER/EP/ED. The `unique_rectangle_type3_fix_7_3` fixture is the first explicit
+uniqueness-fix delta: corrected Forge is `7.3/1.2/1.2`, while the pristine
+oracle and Forge's legacy-uniqueness audit mode are `8.3/1.2/1.2`. Expanding
+that corpus—especially for nested levels 2–5—is a release gate. Deterministic
+step/effect/state traces remain stronger regression gates on fixtures where
+the old oracle is stable.
 
 ## Usage
 
@@ -116,8 +131,14 @@ only on the build host. It is intended for local rating and benchmarks, never
 for release distribution.
 
 The binary accepts one positional 81-character grid or a batch of nonempty
-stdin lines. `.` and `0` are empty cells. Its default output uses serate's
-layout:
+stdin lines. `.` and `0` are empty cells:
+
+```text
+sukaku-forge-rate [--format=FORMAT | --trace] [--input=-] [--threads=N]
+                  [--allow-uniqueness | --legacy-uniqueness] [PUZZLE81]
+```
+
+Its default output uses serate's layout:
 
 ```text
 ER/EP/ED
@@ -149,8 +170,48 @@ the value is still parsed and range-checked. Empty lines remain ignored, and
 physical line numbers in errors still include them.
 
 Deterministic `--threads` batch scheduling and the native Python package first
-ship in `rater-v0.8.0`; the CLI and package report workspace version `0.8.0`.
-Published `rater-v0.7.0` assets contain neither feature.
+shipped in `rater-v0.8.0`. That published release does not contain `--trace`,
+`--legacy-uniqueness`, or the Python `legacy_uniqueness` keyword. These are
+unreleased source-tree additions; the source-built CLI and package continue to
+report workspace version `0.8.0` until the next release is prepared.
+
+### Solve-path trace
+
+Pass `--trace` with either a positional puzzle or stdin. It is mutually
+exclusive with an explicitly supplied `--format` because it replaces the
+one-line rating record with these exact tab-separated schemas:
+
+```text
+STEP\t<rating>\t<description>\t<post_values81>\t<post_candidates729>
+RESULT\t<er>\t<ep>\t<ed>\t<er_name>\t<ep_name>\t<ed_name>
+```
+
+Every `STEP` is one selected inference, followed by the complete state after
+that inference: an 81-character value grid and the Java-compatible
+729-character pencilmark grid. `RESULT` reports ER/EP/ED and the technique
+name that established each component; `Beyond solver` names an ER of 20.0.
+A completed input can therefore emit only `RESULT`.
+
+For a stdin batch, zero or more `STEP` records followed by `RESULT` form one
+puzzle group. There is intentionally no separate puzzle header, so consumers
+align groups with the nonempty input lines and use each `RESULT` as the group
+terminator. Under `--threads=N`, each complete group is rendered into its own
+per-puzzle buffer. The coordinator bounds submitted-but-not-emitted groups to
+twice the worker count and emits them in input order. Trace output is therefore
+byte-for-byte deterministic across worker counts. Invalid-input handling
+retains the ordinary batch contract: only the successful prefix is written,
+followed by the earliest physical-line error on stderr.
+
+Trace snapshots are allocated and formatted only in `--trace` mode. The normal
+rating path does not collect them.
+
+The trace contains selected inferences, not every rejected internal producer
+probe. To investigate a historical delta, run corrected and legacy uniqueness
+traces for the same puzzle and compare their first differing `STEP` and
+post-state. The two executions differ only at the documented UL/BUG correction
+switches. If legacy mode reproduces the historical rating, that counterfactual
+isolates the correction family; if it does not, the discrepancy remains
+unclassified rather than being attributed to a known uniqueness bug.
 
 Unique Loops (including Unique Rectangles) and Bivalue Universal Grave (BUG)
 assume that the puzzle has exactly one solution. They are disabled by default:
@@ -163,6 +224,16 @@ The flag restores the two families' positions in the old schedule, but uses
 their corrected implementations rather than knowingly restoring the old
 bugs. Other contradiction and forcing-chain techniques do not rely on a
 uniqueness assumption.
+
+For a targeted historical audit, use the mutually exclusive legacy mode:
+
+```sh
+sukaku-forge-rate --legacy-uniqueness PUZZLE81
+sukaku-forge-rate --trace --legacy-uniqueness PUZZLE81
+```
+
+This restores only the pristine SE 1.2.1 Unique Loop and BUG defects. All
+other documented Forge corrections remain active.
 
 The supported input contract covers unsolved 81-character value grids. The old
 serate formatter emitted a Java numeric-conversion artifact for an already
@@ -200,7 +271,7 @@ The complete public API is `ClassicRater`, `Rating`, `rate`, `rate_many`,
 ```python
 from sukaku_forge import ClassicRater, rate_many
 
-rater = ClassicRater(threads=8, allow_uniqueness=False)
+rater = ClassicRater(threads=8, allow_uniqueness=False, legacy_uniqueness=False)
 ratings = rater.rate_many(puzzles)
 
 print(ratings[0].er)        # exact Decimal
@@ -229,8 +300,12 @@ Python API, so callers should split very large or unbounded sources into
 bounded batches. Native calls have no cancellation or timeout; callers that
 need a hard deadline should isolate the work in a process. Non-string entries
 raise `TypeError` before native work begins. As in the CLI, Unique Loops and
-BUG remain disabled unless `allow_uniqueness=True` is explicitly selected for
-puzzles known to have one solution.
+BUG remain disabled unless a uniqueness policy is explicitly selected for
+puzzles known to have one solution. `allow_uniqueness=True` selects the
+corrected implementations; `legacy_uniqueness=True` selects only the pristine
+SE 1.2.1 Unique Loop and BUG behavior while preserving all other Forge
+corrections. The keywords are mutually exclusive. The Python API has no trace
+surface; invoke `sukaku-forge-rate --trace` for selected-path records.
 
 For local extension development, use the repository-pinned Maturin version in
 an activated Python 3.11+ virtual environment:
@@ -267,9 +342,16 @@ The verifier passes `--allow-uniqueness` because the pristine Java registry
 always enabled those families. It validates Java against
 `expected_oracle_rating` (or `expected_rating` when identical) and corrected
 Rust against `expected_rating`, making every intentional rating divergence
-explicit. The oracle build refuses a different source tree, archive, JDK,
-class count, JAR size or JAR hash. It is not part of normal `make verify`, so
-contributors do not silently depend on a sibling Java checkout.
+explicit. In particular, `unique_rectangle_type3_fix_7_3` records corrected
+`7.3/1.2/1.2` separately from pristine `8.3/1.2/1.2`; legacy-uniqueness mode
+can reproduce that historical side of the discrepancy without disabling the
+unrelated corrections. Such cases opt into the extra gate with an explicit
+`expected_legacy_uniqueness_rating` field; a generic oracle delta never causes
+the verifier to assume that legacy uniqueness explains it. The oracle build
+refuses a different source tree,
+archive, JDK, class count, JAR size or JAR hash. It is not part of normal
+`make verify`, so contributors do not silently depend on a sibling Java
+checkout.
 
 ## Performance benchmark
 
@@ -291,6 +373,14 @@ both programs to one logical CPU when `taskset` is available, and explicitly
 passes Java `--threads=1`. Java is an unfrozen comparator because its updated
 technique schedule can legitimately rate a puzzle differently from the
 corrected SE 1.2.1-derived headless product.
+
+For focused pre/post comparisons, `--rater-mode=legacy-uniqueness` runs only
+the historical uniqueness policy. `--rater-mode=all` runs default-off,
+corrected uniqueness, and legacy uniqueness; the existing `both` mode retains
+its original default-off/corrected pair. Legacy output is treated as a stable
+observed comparator rather than being forced to equal each case's corrected
+frozen rating; repeated runs and matching pre/post legacy profiles must still
+agree exactly.
 
 The retained 0.5.0 one-shot on the guarded 11.8 case measured 33.57 seconds
 for the native rater and 761.22 seconds for SudokuMonster v1.18.1. Both emitted
@@ -398,7 +488,9 @@ harness accepts timings only after every run produces exactly the same complete
 ordered stdout as the single-worker baseline. Parallel comparison runs inherit
 the machine's available CPU affinity and measure batch throughput, not
 single-puzzle latency; they are therefore separate from the pinned one-core
-figures above.
+figures above. The harness accepts mutually exclusive `--allow-uniqueness` and
+`--legacy-uniqueness` flags and records the selected `disabled`, `corrected`,
+or `legacy` policy explicitly in its JSON report.
 
 The portable fat-LTO development executable was measured on 2026-08-09 with
 inherited affinity across four logical CPUs, default-off uniqueness, and three
@@ -422,6 +514,10 @@ python scripts/benchmark-python-rater.py \
 ```
 
 Append `.exe` to the rater path on Windows.
+
+The Python comparison harness likewise accepts mutually exclusive
+`--allow-uniqueness` and `--legacy-uniqueness` flags. It passes the selected
+policy to both implementations and records the explicit mode in the report.
 
 On 2026-08-09, three alternating pairs on the four-logical-CPU Windows host
 measured CLI times of 43.793, 55.062, and 75.520 seconds and Python times of

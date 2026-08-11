@@ -40,7 +40,9 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rater", type=Path, default=DEFAULT_RATER)
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--cli-timeout", type=float, default=1800.0)
-    parser.add_argument("--allow-uniqueness", action="store_true")
+    uniqueness = parser.add_mutually_exclusive_group()
+    uniqueness.add_argument("--allow-uniqueness", action="store_true")
+    uniqueness.add_argument("--legacy-uniqueness", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -267,7 +269,14 @@ def binding_metadata(package: Any, facade: Any, native: Any) -> dict[str, Any]:
     }
 
 
-def cli_command(rater: Path, threads: int, allow_uniqueness: bool) -> list[str]:
+def cli_command(
+    rater: Path,
+    threads: int,
+    allow_uniqueness: bool,
+    legacy_uniqueness: bool = False,
+) -> list[str]:
+    if allow_uniqueness and legacy_uniqueness:
+        raise ValueError("uniqueness modes are mutually exclusive")
     command = [
         str(rater),
         "--format=%r/%p/%d",
@@ -276,7 +285,17 @@ def cli_command(rater: Path, threads: int, allow_uniqueness: bool) -> list[str]:
     ]
     if allow_uniqueness:
         command.append("--allow-uniqueness")
+    elif legacy_uniqueness:
+        command.append("--legacy-uniqueness")
     return command
+
+
+def uniqueness_mode(arguments: argparse.Namespace) -> str:
+    if arguments.allow_uniqueness:
+        return "corrected"
+    if arguments.legacy_uniqueness:
+        return "legacy"
+    return "disabled"
 
 
 def run_cli_once(
@@ -339,14 +358,19 @@ def run_benchmark(arguments: argparse.Namespace, cpus: Sequence[int]) -> dict[st
         raise FileNotFoundError(f"rater not found: {rater_path}")
 
     package, facade, native = load_python_binding()
+    selected_uniqueness_mode = uniqueness_mode(arguments)
     python_rater = package.ClassicRater(
         threads=arguments.threads,
         allow_uniqueness=arguments.allow_uniqueness,
+        legacy_uniqueness=arguments.legacy_uniqueness,
     )
     puzzles = [case["expanded_minlex"] for case in cases]
     payload = "".join(f"{puzzle}\n" for puzzle in puzzles)
     command = cli_command(
-        rater_path, arguments.threads, arguments.allow_uniqueness
+        rater_path,
+        arguments.threads,
+        arguments.allow_uniqueness,
+        arguments.legacy_uniqueness,
     )
     measurements: dict[str, list[float]] = {"cli": [], "python": []}
     run_order: list[list[str]] = []
@@ -356,13 +380,15 @@ def run_benchmark(arguments: argparse.Namespace, cpus: Sequence[int]) -> dict[st
         order = ["cli", "python"] if run_index % 2 == 0 else ["python", "cli"]
         run_order.append(order)
         pair: dict[str, dict[str, Any]] = {}
-        for mode in order:
-            if mode == "cli":
-                pair[mode] = run_cli_once(
+        for execution_mode in order:
+            if execution_mode == "cli":
+                pair[execution_mode] = run_cli_once(
                     command, payload, arguments.cli_timeout, len(cases)
                 )
             else:
-                pair[mode] = run_python_once(python_rater, puzzles, len(cases))
+                pair[execution_mode] = run_python_once(
+                    python_rater, puzzles, len(cases)
+                )
 
         require_identical_ratings(
             pair["cli"]["ratings"],
@@ -374,19 +400,21 @@ def run_benchmark(arguments: argparse.Namespace, cpus: Sequence[int]) -> dict[st
         if canonical_ratings is None:
             canonical_ratings = list(pair["cli"]["ratings"])
         else:
-            for mode in ("cli", "python"):
+            for execution_mode in ("cli", "python"):
                 require_identical_ratings(
                     canonical_ratings,
-                    pair[mode]["ratings"],
+                    pair[execution_mode]["ratings"],
                     start=arguments.start,
                     reference_label="CLI run 1",
-                    candidate_label=f"{mode} run {run_index + 1}",
+                    candidate_label=f"{execution_mode} run {run_index + 1}",
                 )
 
         # A timing is accepted only after the paired results and cross-run
         # determinism checks have passed.
-        for mode in ("cli", "python"):
-            measurements[mode].append(pair[mode]["elapsed_seconds"])
+        for execution_mode in ("cli", "python"):
+            measurements[execution_mode].append(
+                pair[execution_mode]["elapsed_seconds"]
+            )
 
     if canonical_ratings is None:
         raise PythonRaterBenchmarkError("benchmark completed no runs")
@@ -439,7 +467,8 @@ def run_benchmark(arguments: argparse.Namespace, cpus: Sequence[int]) -> dict[st
         "policy": {
             "threads": arguments.threads,
             "runs": arguments.runs,
-            "uniqueness_enabled": arguments.allow_uniqueness,
+            "uniqueness_mode": selected_uniqueness_mode,
+            "uniqueness_enabled": selected_uniqueness_mode != "disabled",
             "cli_timeout_seconds": arguments.cli_timeout,
             "timer": "time.perf_counter",
             "run_order": run_order,

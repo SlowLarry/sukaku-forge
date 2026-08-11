@@ -48,6 +48,7 @@ jobs:
       - name: Run focused Clippy gate
         run: >-
           cargo clippy --locked
+          --package sukaku-forge-engine
           --package sukaku-forge-classic-rater
           --package sukaku-forge-python
           --all-targets -- -D warnings
@@ -55,6 +56,7 @@ jobs:
       - name: Run focused Rust tests
         run: >-
           cargo test --locked
+          --package sukaku-forge-engine
           --package sukaku-forge-classic-rater
           --package sukaku-forge-python
           --all-targets
@@ -66,6 +68,9 @@ jobs:
           python -m unittest
           scripts/test_validate_python_distribution.py
           scripts/test_benchmark_python_rater.py
+          scripts/test_benchmark_classic_rater.py
+          scripts/test_benchmark_hard_corpus.py
+          scripts/test_verify_se121_oracle.py
 
       - name: Build development extension and test Python API
         shell: bash

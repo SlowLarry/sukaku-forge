@@ -76,7 +76,7 @@ pub use producers::{
 pub use rating::{RatedTechnique, Rating, RatingResult, RatingTracker};
 pub use se121::{
     SE121_ENGINE_CONFIG, SE121_PRODUCERS, Se121Options, Se121Producer, Se121Rating, Se121Solver,
-    Se121VariantError,
+    Se121Trace, Se121TraceStep, Se121UniquenessMode, Se121VariantError,
 };
 pub use sets::{
     collect_fish, collect_hidden_sets, collect_naked_sets, find_fish, find_hidden_set,

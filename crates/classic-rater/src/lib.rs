@@ -1,7 +1,9 @@
 //! Minimal corrected SE 1.2.1-derived classic 9×9 rating product.
 //!
-//! The original producer schedule remains recognizable, confirmed later fixes
-//! take precedence over known defects, and uniqueness assumptions are opt-in.
+//! The original producer schedule remains recognizable, uniqueness assumptions
+//! are opt-in, and corrected behavior is the normal uniqueness profile. A
+//! separate legacy profile exists only for auditing confirmed historical
+//! Unique Loop and BUG defects.
 
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
@@ -10,7 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use sukaku_forge_core::{ClassicGrid, ParsePuzzleError, Puzzle};
-use sukaku_forge_engine::{Se121Options, Se121Rating, Se121Solver, Se121VariantError};
+use sukaku_forge_engine::{
+    Se121Rating, Se121Solver, Se121Trace, Se121UniquenessMode, Se121VariantError,
+};
 
 /// Maximum supported concurrency for independent-puzzle batch rating.
 pub const MAX_THREADS: usize = 256;
@@ -18,14 +22,14 @@ pub const MAX_THREADS: usize = 256;
 /// Reusable configuration for the fixed Classic rating kernel.
 #[derive(Clone, Debug)]
 pub struct ClassicRater {
-    options: Se121Options,
+    uniqueness_mode: Se121UniquenessMode,
 }
 
 impl ClassicRater {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            options: Se121Options::default(),
+            uniqueness_mode: Se121UniquenessMode::Disabled,
         }
     }
 
@@ -36,14 +40,46 @@ impl ClassicRater {
     /// their positions in the original SE 1.2.1 producer schedule.
     #[must_use]
     pub fn with_uniqueness(mut self, allow_uniqueness: bool) -> Self {
-        self.options.allow_uniqueness = allow_uniqueness;
+        self.uniqueness_mode = if allow_uniqueness {
+            Se121UniquenessMode::Corrected
+        } else {
+            Se121UniquenessMode::Disabled
+        };
+        self
+    }
+
+    /// Enable or disable the historical SE 1.2.1 implementations of Unique
+    /// Loops and BUG.
+    ///
+    /// This mode exists for differential audits of historical ratings. It
+    /// deliberately restores confirmed defects in those two uniqueness
+    /// families and must not be used as the corrected production profile.
+    #[must_use]
+    pub fn with_legacy_uniqueness(mut self, legacy_uniqueness: bool) -> Self {
+        self.uniqueness_mode = if legacy_uniqueness {
+            Se121UniquenessMode::Legacy
+        } else {
+            Se121UniquenessMode::Disabled
+        };
         self
     }
 
     /// Whether Unique Loops and BUG are enabled for this rater.
     #[must_use]
     pub const fn allows_uniqueness(&self) -> bool {
-        self.options.allow_uniqueness
+        !matches!(self.uniqueness_mode, Se121UniquenessMode::Disabled)
+    }
+
+    /// Whether uniqueness techniques use the historical SE 1.2.1 defects.
+    #[must_use]
+    pub const fn uses_legacy_uniqueness(&self) -> bool {
+        matches!(self.uniqueness_mode, Se121UniquenessMode::Legacy)
+    }
+
+    /// Configured uniqueness policy.
+    #[must_use]
+    pub const fn uniqueness_mode(&self) -> Se121UniquenessMode {
+        self.uniqueness_mode
     }
 
     /// Parse and rate one 81-character classic Sudoku value grid.
@@ -55,7 +91,24 @@ impl ClassicRater {
         let puzzle = Puzzle::parse(text).map_err(RateError::Parse)?;
         let grid = ClassicGrid::from_puzzle(&puzzle);
         Se121Solver
-            .rate_with_options(grid, self.options)
+            .rate_with_uniqueness_mode(grid, self.uniqueness_mode)
+            .map_err(RateError::Variant)
+    }
+
+    /// Parse and solve one Classic puzzle while retaining its complete ordered
+    /// selected-inference trace.
+    ///
+    /// Trace collection is opt-in. The ordinary rating path continues to keep
+    /// only ER/EP/ED and does not allocate step descriptions or grid snapshots.
+    pub fn trace_text(&self, text: &str) -> Result<Se121Trace, RateError> {
+        let text = text.trim();
+        if text.len() != 81 {
+            return Err(RateError::InvalidLength { actual: text.len() });
+        }
+        let puzzle = Puzzle::parse(text).map_err(RateError::Parse)?;
+        let grid = ClassicGrid::from_puzzle(&puzzle);
+        Se121Solver
+            .trace_with_uniqueness_mode(grid, self.uniqueness_mode)
             .map_err(RateError::Variant)
     }
 
@@ -311,12 +364,14 @@ impl std::error::Error for BatchRateError {
 #[cfg(test)]
 mod tests {
     use super::{BatchRateError, ClassicRater, MAX_THREADS, RateError};
-    use sukaku_forge_engine::{Rating, Se121Rating};
+    use sukaku_forge_engine::{Rating, Se121Rating, Se121UniquenessMode};
 
     const SOLVED: &str =
         "123456789456789123789123456214365897365897214897214365531642978642978531978531642";
     const BUG_DEPENDENT_CLASSIC: &str =
         "1.3.5..8...67.9.2.............3....7.6.......8...14..55316...7......8....7....6..";
+    const UNIQUE_RECTANGLE_TYPE_3_FIX: &str =
+        "1........4.6.891...89.3...4.....5..1..7....2.6.....37..7..6......2...9.....843.5.";
 
     #[test]
     fn accepts_dot_and_zero_value_grids() {
@@ -359,6 +414,47 @@ mod tests {
                 Rating::from_tenths(12),
             ),
         );
+    }
+
+    #[test]
+    fn uniqueness_builders_select_exactly_one_mode_and_false_disables_it() {
+        let corrected = ClassicRater::new().with_uniqueness(true);
+        assert_eq!(corrected.uniqueness_mode(), Se121UniquenessMode::Corrected);
+        assert!(corrected.allows_uniqueness());
+        assert!(!corrected.uses_legacy_uniqueness());
+
+        let legacy = ClassicRater::new().with_legacy_uniqueness(true);
+        assert_eq!(legacy.uniqueness_mode(), Se121UniquenessMode::Legacy);
+        assert!(legacy.allows_uniqueness());
+        assert!(legacy.uses_legacy_uniqueness());
+
+        assert_eq!(
+            corrected.with_uniqueness(false).uniqueness_mode(),
+            Se121UniquenessMode::Disabled
+        );
+        assert_eq!(
+            legacy.with_uniqueness(false).uniqueness_mode(),
+            Se121UniquenessMode::Disabled
+        );
+    }
+
+    #[test]
+    fn trace_and_rating_paths_agree_in_every_uniqueness_mode() {
+        let raters = [
+            ClassicRater::new(),
+            ClassicRater::new().with_uniqueness(true),
+            ClassicRater::new().with_legacy_uniqueness(true),
+        ];
+        for rater in raters {
+            for puzzle in [SOLVED, BUG_DEPENDENT_CLASSIC, UNIQUE_RECTANGLE_TYPE_3_FIX] {
+                assert_eq!(
+                    rater.trace_text(puzzle).unwrap().rating(),
+                    rater.rate_text(puzzle).unwrap(),
+                    "trace/rating mismatch in {:?} mode for {puzzle}",
+                    rater.uniqueness_mode()
+                );
+            }
+        }
     }
 
     #[test]

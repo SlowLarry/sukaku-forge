@@ -1,4 +1,4 @@
-//! Native Python bindings for the corrected SE 1.2.1 classic rater.
+//! Native Python bindings for the focused SE 1.2.1 classic rater.
 
 use std::panic::{self, AssertUnwindSafe};
 
@@ -19,22 +19,39 @@ create_exception!(
 struct PythonClassicRater {
     inner: ClassicRater,
     allow_uniqueness: bool,
+    legacy_uniqueness: bool,
 }
 
 #[pymethods]
 impl PythonClassicRater {
     #[new]
-    #[pyo3(signature = (allow_uniqueness=false))]
-    fn new(allow_uniqueness: bool) -> Self {
-        Self {
-            inner: ClassicRater::new().with_uniqueness(allow_uniqueness),
-            allow_uniqueness,
+    #[pyo3(signature = (allow_uniqueness=false, legacy_uniqueness=false))]
+    fn new(allow_uniqueness: bool, legacy_uniqueness: bool) -> PyResult<Self> {
+        if allow_uniqueness && legacy_uniqueness {
+            return Err(PyValueError::new_err(
+                "allow_uniqueness and legacy_uniqueness are mutually exclusive",
+            ));
         }
+        let inner = if legacy_uniqueness {
+            ClassicRater::new().with_legacy_uniqueness(true)
+        } else {
+            ClassicRater::new().with_uniqueness(allow_uniqueness)
+        };
+        Ok(Self {
+            inner,
+            allow_uniqueness,
+            legacy_uniqueness,
+        })
     }
 
     #[getter]
     fn allow_uniqueness(&self) -> bool {
         self.allow_uniqueness
+    }
+
+    #[getter]
+    fn legacy_uniqueness(&self) -> bool {
+        self.legacy_uniqueness
     }
 
     /// Rate one puzzle without holding the Python interpreter lock.

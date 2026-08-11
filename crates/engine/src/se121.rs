@@ -1,4 +1,4 @@
-//! Corrected, rating-only Sudoku Explainer 1.2.1-derived producer schedule.
+//! Corrected Sudoku Explainer 1.2.1-derived rating and trace schedule.
 //!
 //! This is intentionally independent from [`crate::Solver`], whose
 //! compatibility contract targets the later Sukaku Explainer registry. The
@@ -41,6 +41,18 @@ pub const SE121_ENGINE_CONFIG: EngineConfig = EngineConfig {
     java_default_technique_profile: false,
 };
 
+/// Behavior of uniqueness-dependent deductions in the focused SE 1.2.1 rater.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Se121UniquenessMode {
+    /// Do not run Unique Loop/Rectangle or BUG producers.
+    #[default]
+    Disabled,
+    /// Run uniqueness producers with the confirmed correctness fixes.
+    Corrected,
+    /// Reproduce the pristine SE 1.2.1 Unique Loop and BUG defects.
+    Legacy,
+}
+
 /// Product-level switches for the focused SE 1.2.1 rater.
 ///
 /// Uniqueness-dependent deductions are deliberately disabled by default:
@@ -48,6 +60,9 @@ pub const SE121_ENGINE_CONFIG: EngineConfig = EngineConfig {
 /// into the unique-solution assumption explicitly.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Se121Options {
+    /// Compatibility switch for callers that only distinguish whether
+    /// uniqueness is allowed. Setting this field directly selects corrected
+    /// uniqueness behavior when `true`.
     pub allow_uniqueness: bool,
 }
 
@@ -60,13 +75,40 @@ impl Se121Options {
         }
     }
 
+    /// Return the uniqueness behavior represented by the compatibility switch.
+    ///
+    /// Use the solver's explicit mode-taking methods to select
+    /// [`Se121UniquenessMode::Legacy`].
+    #[must_use]
+    pub const fn uniqueness_mode(self) -> Se121UniquenessMode {
+        if self.allow_uniqueness {
+            Se121UniquenessMode::Corrected
+        } else {
+            Se121UniquenessMode::Disabled
+        }
+    }
+}
+
+impl Se121UniquenessMode {
     #[must_use]
     const fn enables(self, producer: Se121Producer) -> bool {
-        self.allow_uniqueness
+        !matches!(self, Self::Disabled)
             || !matches!(
                 producer,
                 Se121Producer::UniqueLoops | Se121Producer::BivalueUniversalGrave
             )
+    }
+
+    #[must_use]
+    const fn engine_config(self) -> EngineConfig {
+        match self {
+            Self::Legacy => EngineConfig {
+                unique_loop_fix: false,
+                bug_fix: false,
+                ..SE121_ENGINE_CONFIG
+            },
+            Self::Disabled | Self::Corrected => SE121_ENGINE_CONFIG,
+        }
     }
 }
 
@@ -169,6 +211,69 @@ impl Se121Rating {
     }
 }
 
+/// One selected SE 1.2.1 inference and the grid state immediately after it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Se121TraceStep {
+    inference: Inference,
+    values: String,
+    candidates: String,
+}
+
+impl Se121TraceStep {
+    /// The inference selected for this step.
+    #[must_use]
+    pub const fn inference(&self) -> &Inference {
+        &self.inference
+    }
+
+    /// The 81-character value grid after applying the inference.
+    #[must_use]
+    pub fn values(&self) -> &str {
+        &self.values
+    }
+
+    /// The 729-character candidate grid after applying the inference.
+    #[must_use]
+    pub fn candidates(&self) -> &str {
+        &self.candidates
+    }
+}
+
+/// Complete typed solving trace emitted by the fast SE 1.2.1 kernel.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Se121Trace {
+    steps: Vec<Se121TraceStep>,
+    rating: Se121Rating,
+    values: String,
+    candidates: String,
+}
+
+impl Se121Trace {
+    /// Selected inferences in application order, each with its post-step state.
+    #[must_use]
+    pub fn steps(&self) -> &[Se121TraceStep] {
+        &self.steps
+    }
+
+    /// Final numeric ER/EP/ED rating.
+    #[must_use]
+    pub const fn rating(&self) -> Se121Rating {
+        self.rating
+    }
+
+    /// Final 81-character value grid.
+    #[must_use]
+    pub fn values(&self) -> &str {
+        &self.values
+    }
+
+    /// Final 729-character candidate grid.
+    #[must_use]
+    pub fn candidates(&self) -> &str {
+        &self.candidates
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Se121RatingTracker {
     result: Se121Rating,
@@ -245,23 +350,55 @@ impl Se121Solver {
         Ok(self.next_classic_inference(grid, options))
     }
 
+    /// Return the first accepted inference under an explicit uniqueness mode.
+    pub fn next_inference_with_uniqueness_mode<G: GridState>(
+        self,
+        grid: &G,
+        uniqueness_mode: Se121UniquenessMode,
+    ) -> Result<Option<Inference>, Se121VariantError> {
+        Self::ensure_classic(grid)?;
+        Ok(self.next_classic_inference_with_mode(grid, uniqueness_mode))
+    }
+
     fn next_classic_inference<G: GridState>(
         self,
         grid: &G,
         options: Se121Options,
     ) -> Option<Inference> {
-        let mut chain_session: Option<Se121ChainSession<G>> = None;
-        self.next_classic_inference_with_session(grid, options, &mut chain_session)
+        self.next_classic_inference_with_mode(grid, options.uniqueness_mode())
     }
 
+    fn next_classic_inference_with_mode<G: GridState>(
+        self,
+        grid: &G,
+        uniqueness_mode: Se121UniquenessMode,
+    ) -> Option<Inference> {
+        let mut chain_session: Option<Se121ChainSession<G>> = None;
+        self.next_classic_inference_with_mode_and_session(grid, uniqueness_mode, &mut chain_session)
+    }
+
+    #[cfg(test)]
     fn next_classic_inference_with_session<G: GridState>(
         self,
         grid: &G,
         options: Se121Options,
         chain_session: &mut Option<Se121ChainSession<G>>,
     ) -> Option<Inference> {
+        self.next_classic_inference_with_mode_and_session(
+            grid,
+            options.uniqueness_mode(),
+            chain_session,
+        )
+    }
+
+    fn next_classic_inference_with_mode_and_session<G: GridState>(
+        self,
+        grid: &G,
+        uniqueness_mode: Se121UniquenessMode,
+        chain_session: &mut Option<Se121ChainSession<G>>,
+    ) -> Option<Inference> {
         for producer in SE121_PRODUCERS {
-            if !options.enables(producer) {
+            if !uniqueness_mode.enables(producer) {
                 continue;
             }
             let inference = match producer {
@@ -283,12 +420,14 @@ impl Se121Solver {
                 Se121Producer::HiddenTriplet => find_hidden_set(grid, SE121_ENGINE_CONFIG, 3),
                 Se121Producer::XYWing => find_wing_se121(grid, false),
                 Se121Producer::XYZWing => find_wing_se121(grid, true),
-                Se121Producer::UniqueLoops => find_unique_loop(grid, SE121_ENGINE_CONFIG),
+                Se121Producer::UniqueLoops => {
+                    find_unique_loop(grid, uniqueness_mode.engine_config())
+                }
                 Se121Producer::NakedQuad => find_naked_set(grid, SE121_ENGINE_CONFIG, 4, false),
                 Se121Producer::Jellyfish => find_fish(grid, SE121_ENGINE_CONFIG, 4),
                 Se121Producer::HiddenQuad => find_hidden_set(grid, SE121_ENGINE_CONFIG, 4),
                 Se121Producer::BivalueUniversalGrave => {
-                    find_bivalue_universal_grave_se121(grid, SE121_ENGINE_CONFIG)
+                    find_bivalue_universal_grave_se121(grid, uniqueness_mode.engine_config())
                 }
                 Se121Producer::AlignedPairExclusion => find_aligned_pair_exclusion_se121(grid),
                 Se121Producer::ForcingChainCycle => {
@@ -333,8 +472,17 @@ impl Se121Solver {
     /// Consume and rate one classic grid under explicit product options.
     pub fn rate_with_options<G: GridState>(
         self,
-        mut grid: G,
+        grid: G,
         options: Se121Options,
+    ) -> Result<Se121Rating, Se121VariantError> {
+        self.rate_with_uniqueness_mode(grid, options.uniqueness_mode())
+    }
+
+    /// Consume and rate one classic grid under an explicit uniqueness mode.
+    pub fn rate_with_uniqueness_mode<G: GridState>(
+        self,
+        mut grid: G,
+        uniqueness_mode: Se121UniquenessMode,
     ) -> Result<Se121Rating, Se121VariantError> {
         Self::ensure_classic(&grid)?;
         let mut tracker = Se121RatingTracker::default();
@@ -343,14 +491,83 @@ impl Se121Solver {
             if grid.is_solved() {
                 return Ok(tracker.result);
             }
-            let Some(inference) =
-                self.next_classic_inference_with_session(&grid, options, &mut chain_session)
-            else {
+            let Some(inference) = self.next_classic_inference_with_mode_and_session(
+                &grid,
+                uniqueness_mode,
+                &mut chain_session,
+            ) else {
                 return Ok(tracker.beyond_solver());
             };
             tracker.observe(&inference);
             inference.apply(&mut grid);
         }
+    }
+
+    /// Consume one classic grid and record every selected inference and
+    /// post-step state with uniqueness deductions disabled.
+    ///
+    /// The ordinary [`Self::rate`] path does not call this method and does not
+    /// allocate trace snapshots.
+    pub fn trace<G: GridState>(self, grid: G) -> Result<Se121Trace, Se121VariantError> {
+        self.trace_with_options(grid, Se121Options::default())
+    }
+
+    /// Consume one classic grid and record a complete typed trace under
+    /// explicit product options.
+    pub fn trace_with_options<G: GridState>(
+        self,
+        grid: G,
+        options: Se121Options,
+    ) -> Result<Se121Trace, Se121VariantError> {
+        self.trace_with_uniqueness_mode(grid, options.uniqueness_mode())
+    }
+
+    /// Consume one classic grid and record a complete typed trace under an
+    /// explicit uniqueness mode.
+    pub fn trace_with_uniqueness_mode<G: GridState>(
+        self,
+        mut grid: G,
+        uniqueness_mode: Se121UniquenessMode,
+    ) -> Result<Se121Trace, Se121VariantError> {
+        Self::ensure_classic(&grid)?;
+        let mut tracker = Se121RatingTracker::default();
+        let mut chain_session: Option<Se121ChainSession<G>> = None;
+        let mut steps = Vec::new();
+        loop {
+            let rating = if grid.is_solved() {
+                tracker.result
+            } else {
+                let Some(inference) = self.next_classic_inference_with_mode_and_session(
+                    &grid,
+                    uniqueness_mode,
+                    &mut chain_session,
+                ) else {
+                    break Self::finish_trace(grid, steps, tracker.beyond_solver());
+                };
+                tracker.observe(&inference);
+                inference.apply(&mut grid);
+                steps.push(Se121TraceStep {
+                    inference,
+                    values: grid.values_string(),
+                    candidates: grid.candidate_string(),
+                });
+                continue;
+            };
+            break Self::finish_trace(grid, steps, rating);
+        }
+    }
+
+    fn finish_trace<G: GridState>(
+        grid: G,
+        steps: Vec<Se121TraceStep>,
+        rating: Se121Rating,
+    ) -> Result<Se121Trace, Se121VariantError> {
+        Ok(Se121Trace {
+            steps,
+            rating,
+            values: grid.values_string(),
+            candidates: grid.candidate_string(),
+        })
     }
 
     fn ensure_classic(grid: &impl GridState) -> Result<(), Se121VariantError> {
@@ -370,8 +587,8 @@ mod tests {
     use sukaku_forge_core::{ClassicGrid, ConstraintTopology, Grid, Puzzle, VariantConfig};
 
     use super::{
-        SE121_ENGINE_CONFIG, SE121_PRODUCERS, Se121Options, Se121Producer, Se121RatingTracker,
-        Se121Solver,
+        SE121_ENGINE_CONFIG, SE121_PRODUCERS, Se121Options, Se121Producer, Se121Rating,
+        Se121RatingTracker, Se121Solver, Se121UniquenessMode,
     };
     use crate::{Rating, RatingMode, SearchPolicy, Technique};
 
@@ -427,13 +644,102 @@ mod tests {
     fn uniqueness_dependent_producers_are_opt_in() {
         let defaults = Se121Options::default();
         assert!(!defaults.allow_uniqueness);
-        assert!(!defaults.enables(Se121Producer::UniqueLoops));
-        assert!(!defaults.enables(Se121Producer::BivalueUniversalGrave));
-        assert!(defaults.enables(Se121Producer::XYWing));
+        assert_eq!(defaults.uniqueness_mode(), Se121UniquenessMode::Disabled);
+        assert!(
+            !defaults
+                .uniqueness_mode()
+                .enables(Se121Producer::UniqueLoops)
+        );
+        assert!(
+            !defaults
+                .uniqueness_mode()
+                .enables(Se121Producer::BivalueUniversalGrave)
+        );
+        assert!(defaults.uniqueness_mode().enables(Se121Producer::XYWing));
 
         let opted_in = Se121Options::allowing_uniqueness();
-        assert!(opted_in.enables(Se121Producer::UniqueLoops));
-        assert!(opted_in.enables(Se121Producer::BivalueUniversalGrave));
+        assert_eq!(opted_in.uniqueness_mode(), Se121UniquenessMode::Corrected);
+        assert!(
+            opted_in
+                .uniqueness_mode()
+                .enables(Se121Producer::UniqueLoops)
+        );
+        assert!(
+            opted_in
+                .uniqueness_mode()
+                .enables(Se121Producer::BivalueUniversalGrave)
+        );
+
+        let legacy = Se121UniquenessMode::Legacy;
+        assert!(legacy.enables(Se121Producer::UniqueLoops));
+        assert!(legacy.enables(Se121Producer::BivalueUniversalGrave));
+        assert!(!legacy.engine_config().unique_loop_fix);
+        assert!(!legacy.engine_config().bug_fix);
+
+        let direct_compatibility_switch = Se121Options {
+            allow_uniqueness: true,
+        };
+        assert_eq!(
+            direct_compatibility_switch.uniqueness_mode(),
+            Se121UniquenessMode::Corrected
+        );
+    }
+
+    #[test]
+    fn corrected_and_legacy_uniqueness_diverge_on_the_ur3_regression() {
+        const PUZZLE: &str =
+            "1........4.6.891...89.3...4.....5..1..7....2.6.....37..7..6......2...9.....843.5.";
+        let corrected = Se121Solver
+            .trace_with_uniqueness_mode(static_classic_grid(PUZZLE), Se121UniquenessMode::Corrected)
+            .unwrap();
+        let legacy = Se121Solver
+            .trace_with_uniqueness_mode(static_classic_grid(PUZZLE), Se121UniquenessMode::Legacy)
+            .unwrap();
+
+        assert_eq!(
+            corrected.rating(),
+            Se121Rating::new(
+                Rating::from_tenths(73),
+                Rating::from_tenths(12),
+                Rating::from_tenths(12),
+            )
+        );
+        assert_eq!(
+            legacy.rating(),
+            Se121Rating::new(
+                Rating::from_tenths(83),
+                Rating::from_tenths(12),
+                Rating::from_tenths(12),
+            )
+        );
+        assert!(corrected.values().bytes().all(|value| value != b'.'));
+        assert!(legacy.values().bytes().all(|value| value != b'.'));
+        assert_eq!(corrected.values().len(), 81);
+        assert_eq!(legacy.values().len(), 81);
+        assert_eq!(corrected.candidates().len(), 729);
+        assert_eq!(legacy.candidates().len(), 729);
+        assert_eq!(
+            corrected.steps().last().unwrap().values(),
+            corrected.values()
+        );
+        assert_eq!(
+            legacy.steps().last().unwrap().candidates(),
+            legacy.candidates()
+        );
+
+        let divergence = corrected
+            .steps()
+            .iter()
+            .zip(legacy.steps())
+            .position(|(corrected, legacy)| corrected != legacy)
+            .expect("corrected and legacy traces must diverge");
+        assert_eq!(divergence, 23);
+        let corrected_step = &corrected.steps()[divergence];
+        assert_eq!(
+            corrected_step.inference().technique(),
+            Technique::UniqueLoop
+        );
+        assert_eq!(corrected_step.inference().rating(), Rating::from_tenths(45));
     }
 
     fn assert_static_classic_matches_general(puzzle: &str, options: Se121Options) {
@@ -548,13 +854,41 @@ mod tests {
 
     #[test]
     fn solved_grid_rates_zero_without_searching() {
-        let grid = classic_grid(
-            "123456789456789123789123456214365897365897214897214365531642978642978531978531642",
-        );
+        const SOLUTION: &str =
+            "123456789456789123789123456214365897365897214897214365531642978642978531978531642";
+        let grid = classic_grid(SOLUTION);
         let rating = Se121Solver.rate(grid).unwrap();
         assert_eq!(rating.er(), Rating::default());
         assert_eq!(rating.ep(), Rating::default());
         assert_eq!(rating.ed(), Rating::default());
+
+        let solved_grid = static_classic_grid(SOLUTION);
+        let expected_candidates = solved_grid.candidate_string();
+        let trace = Se121Solver.trace(solved_grid).unwrap();
+        assert!(trace.steps().is_empty());
+        assert_eq!(trace.rating(), rating);
+        assert_eq!(trace.values(), SOLUTION);
+        assert_eq!(trace.candidates(), expected_candidates);
+    }
+
+    #[test]
+    fn beyond_solver_trace_retains_empty_steps_and_final_state() {
+        let no_candidates = ".".repeat(729);
+        let trace = Se121Solver
+            .trace(static_classic_grid(&no_candidates))
+            .unwrap();
+
+        assert!(trace.steps().is_empty());
+        assert_eq!(
+            trace.rating(),
+            Se121Rating::new(
+                Rating::from_tenths(200),
+                Rating::default(),
+                Rating::default(),
+            )
+        );
+        assert_eq!(trace.values(), ".".repeat(81));
+        assert_eq!(trace.candidates(), no_candidates);
     }
 
     #[test]

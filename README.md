@@ -14,15 +14,17 @@ boundary for future techniques and optimizations.
 | Area | Current state |
 | --- | --- |
 | Rust workspace and command-line tools | `0.8.0`, Rust 1.85 minimum, edition 2024 |
-| Fast Classic rater | `0.8.0`, corrected SE 1.2.1-derived schedule, uniqueness off by default, deterministic stdin batch parallelism |
-| Native Python fast rater | `0.8.0`, PyO3 binding for Python 3.11+, with exact ratings and deterministic in-process batch parallelism |
+| Fast Classic rater | `0.8.0` source version, corrected SE 1.2.1-derived schedule, uniqueness off by default, deterministic stdin batch parallelism, opt-in solve-path traces, and a legacy-uniqueness audit mode |
+| Native Python fast rater | `0.8.0` source version, PyO3 binding for Python 3.11+, with exact ratings, deterministic in-process batch parallelism, and the legacy-uniqueness audit mode |
 | Shared GUI | `0.5.0`, React 19, Tauri 2, Rust/WASM Worker, application protocol v3 |
 | Compatibility | Exact ordered regression/oracle gates for the currently ported Classic and supported variant paths; full 1.0 Java parity is not yet declared |
 
-The `--threads` batch scheduler and native Python package first ship in
-`rater-v0.8.0`. The source, CLI, and Python `__version__` report `0.8.0`;
-published `rater-v0.7.0` assets contain neither feature. The independently
-versioned desktop GUI remains at `0.5.0`.
+The `--threads` batch scheduler and native Python package first shipped in
+`rater-v0.8.0`. That published release does **not** contain `--trace`,
+`--legacy-uniqueness`, or the Python `legacy_uniqueness` keyword. Those are
+unreleased additions in the current source tree, which deliberately continues
+to report `0.8.0` until the next release is prepared. Build from the current
+source to use them. The independently versioned desktop GUI remains at `0.5.0`.
 
 See the [release checklist](docs/RELEASING.md) for the version, validation,
 tagging, and publication procedure.
@@ -82,7 +84,8 @@ replace the portable build.
 ### Command-line usage
 
 ```text
-sukaku-forge-rate [--format=FORMAT] [--input=-] [--threads=N] [--allow-uniqueness] [PUZZLE81]
+sukaku-forge-rate [--format=FORMAT | --trace] [--input=-] [--threads=N]
+                  [--allow-uniqueness | --legacy-uniqueness] [PUZZLE81]
 ```
 
 `PUZZLE81` is one Classic value grid: digits `1` through `9` are givens and
@@ -94,7 +97,9 @@ one trimmed puzzle from every nonempty stdin line.
 | `--format=FORMAT` | `%r/%p/%d` | Output template using the tokens below. The `=` form is required. |
 | `--input=-` | stdin when `PUZZLE81` is omitted | Explicit stdin marker for compatible scripts. |
 | `--threads=N` | `1` | Use `1` through `256` workers for independent stdin puzzles. A valid value does not parallelize a positional puzzle. |
-| `--allow-uniqueness` | off | Enable Unique Loops and BUG only for puzzles known to have exactly one solution. |
+| `--allow-uniqueness` | off | Enable the corrected Unique Loop and BUG implementations for puzzles known to have exactly one solution. Mutually exclusive with `--legacy-uniqueness`. |
+| `--legacy-uniqueness` | off | Audit against the pristine SE 1.2.1 Unique Loop and BUG defects. This does not revert any other Forge correction and is mutually exclusive with `--allow-uniqueness`. |
+| `--trace` | off | Emit the selected solve path as `STEP` records followed by one `RESULT` record. Mutually exclusive with an explicit `--format`. |
 | `-h`, `--help` | | Show usage. |
 | `-V`, `--version` | | Show the executable version. |
 
@@ -118,6 +123,34 @@ and the earliest failing physical line is reported deterministically. Empty or
 blank-only stdin is an error. Failures write an `error: ...` message to stderr
 and exit nonzero.
 
+`--trace` accepts the same positional and stdin inputs. It emits tab-separated
+records with these exact schemas:
+
+```text
+STEP\t<rating>\t<description>\t<post_values81>\t<post_candidates729>
+RESULT\t<er>\t<ep>\t<ed>\t<er_name>\t<ep_name>\t<ed_name>
+```
+
+Each `STEP` contains the selected inference and the complete grid state after
+that inference: an 81-character value grid and a Java-compatible 729-character
+pencilmark grid. The final `RESULT` contains ER/EP/ED and the technique name
+that established each component (`Beyond solver` names an ER of 20.0). A
+solved input can therefore contain only `RESULT`.
+
+For stdin, one puzzle group consists of zero or more `STEP` records terminated
+by its `RESULT`; groups carry no separate puzzle header and correspond to the
+nonempty input lines in order. With `--threads=N`, each complete group is
+buffered and groups remain byte-for-byte identical to one-worker output and in
+input order. Ordinary rating does not collect these snapshots; trace storage
+and rendering costs apply only when `--trace` is selected.
+
+This is a selected-path trace, not a log of every rejected producer probe. For
+a historical-uniqueness audit, trace the same puzzle once with corrected
+uniqueness and once with legacy uniqueness, then compare the first differing
+`STEP` and post-state. Because those modes differ only in the two documented
+UL/BUG fixes, a legacy match isolates that correction family; if legacy mode
+does not reproduce the historical rating, leave the discrepancy unclassified.
+
 Examples:
 
 ```sh
@@ -130,9 +163,26 @@ target/rater/sukaku-forge-rate --format="%g %r/%p/%d" < puzzles.txt
 # Ordered batch throughput on eight available CPUs
 target/rater/sukaku-forge-rate --threads=8 < puzzles.txt
 
-# Opt in only when uniqueness is guaranteed
+# Corrected uniqueness deductions; opt in only when uniqueness is guaranteed
 target/rater/sukaku-forge-rate --allow-uniqueness PUZZLE81
+
+# Reproduce only the pristine SE 1.2.1 Unique Loop/BUG defects for an audit
+target/rater/sukaku-forge-rate --legacy-uniqueness PUZZLE81
+
+# Record the selected solving path
+target/rater/sukaku-forge-rate --trace --allow-uniqueness PUZZLE81
+target/rater/sukaku-forge-rate --trace --legacy-uniqueness PUZZLE81
 ```
+
+`--legacy-uniqueness` is a discrepancy-investigation tool, not a recommended
+rating policy. It restores only the old Unique Loop and BUG behavior; the
+other documented Forge corrections, including nested-chain corrections, stay
+enabled.
+
+The non-protected oracle corpus records this distinction explicitly in
+`unique_rectangle_type3_fix_7_3`: corrected Forge rates the fixture
+`7.3/1.2/1.2`, while the pristine oracle and legacy-uniqueness audit mode rate
+it `8.3/1.2/1.2`.
 
 For `--threads=N`, choose `N` no larger than the CPUs available to the process.
 
@@ -171,7 +221,9 @@ python3 scripts/benchmark-hard-corpus.py \
 The harness alternates execution order across repeated pairs, rejects any
 ordered-output difference before accepting timings, and reports median elapsed
 time, throughput, speedup, wall-time reduction, and efficiency. Use `.exe` in
-the rater path on Windows.
+the rater path on Windows. Add either `--allow-uniqueness` or
+`--legacy-uniqueness` to benchmark that explicit policy; JSON reports identify
+the selection as `corrected` or `legacy` rather than conflating the two.
 
 ### Retained optimization milestones
 
@@ -250,8 +302,19 @@ zero-based input position.
 `rate_many` eagerly materializes its input iterable before native work starts,
 returns `[]` for an empty input, and does not provide a streaming interface.
 Chunk very large or unbounded sources explicitly. Unique Loops and BUG remain
-disabled unless `allow_uniqueness=True` is passed for puzzles known to have
-exactly one solution.
+disabled unless one uniqueness policy is selected for puzzles known to have
+exactly one solution. `allow_uniqueness=True` selects the corrected
+implementations. `legacy_uniqueness=True` selects the pristine SE 1.2.1 Unique
+Loop and BUG defects for rating-difference audits while retaining all other
+Forge corrections. The two keywords are mutually exclusive:
+
+```python
+corrected = ClassicRater(threads=8, allow_uniqueness=True)
+legacy_audit = ClassicRater(threads=8, legacy_uniqueness=True)
+```
+
+The Python API does not expose solve-path traces; use the focused CLI's
+`--trace` mode when trace records are required.
 
 Native calls have no cancellation or timeout. A Python or async timeout cannot
 stop work already executing in Rust; use process isolation when a hard
@@ -287,6 +350,10 @@ python scripts/benchmark-python-rater.py \
 ```
 
 Append `.exe` to the rater path on Windows.
+
+This harness also accepts mutually exclusive `--allow-uniqueness` and
+`--legacy-uniqueness` options and applies the selected policy identically to
+the CLI and Python sides of every timing pair.
 
 See [the Python package README](python/README.md) for installation, API,
 batching, error, and local development details.

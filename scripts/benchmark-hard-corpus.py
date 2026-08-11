@@ -35,7 +35,9 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--start", type=int, default=1, help="1-based first row")
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--timeout", type=float, default=1800.0)
-    parser.add_argument("--allow-uniqueness", action="store_true")
+    uniqueness = parser.add_mutually_exclusive_group()
+    uniqueness.add_argument("--allow-uniqueness", action="store_true")
+    uniqueness.add_argument("--legacy-uniqueness", action="store_true")
     parser.add_argument(
         "--parallel-threads",
         type=int,
@@ -182,14 +184,29 @@ def validate_parallel_policy(arguments: argparse.Namespace) -> list[int] | None:
 
 
 def rater_command(
-    rater: Path, allow_uniqueness: bool, threads: int | None = None
+    rater: Path,
+    allow_uniqueness: bool,
+    threads: int | None = None,
+    legacy_uniqueness: bool = False,
 ) -> list[str]:
+    if allow_uniqueness and legacy_uniqueness:
+        raise ValueError("uniqueness modes are mutually exclusive")
     command = [str(rater), "--format=%r/%p/%d", "--input=-"]
     if allow_uniqueness:
         command.append("--allow-uniqueness")
+    elif legacy_uniqueness:
+        command.append("--legacy-uniqueness")
     if threads is not None:
         command.append(f"--threads={threads}")
     return command
+
+
+def uniqueness_mode(arguments: argparse.Namespace) -> str:
+    if arguments.allow_uniqueness:
+        return "corrected"
+    if arguments.legacy_uniqueness:
+        return "legacy"
+    return "disabled"
 
 
 def run_rater_once(
@@ -280,9 +297,12 @@ def run_benchmark(arguments: argparse.Namespace) -> dict[str, Any]:
     rater = arguments.rater.resolve()
     if not rater.is_file():
         raise FileNotFoundError(f"rater not found: {rater}")
-    command = [str(rater), "--format=%r/%p/%d", "--input=-"]
-    if arguments.allow_uniqueness:
-        command.append("--allow-uniqueness")
+    selected_uniqueness_mode = uniqueness_mode(arguments)
+    command = rater_command(
+        rater,
+        arguments.allow_uniqueness,
+        legacy_uniqueness=arguments.legacy_uniqueness,
+    )
     payload = "".join(case["expanded_minlex"] + "\n" for case in cases)
     started = time.perf_counter()
     try:
@@ -323,7 +343,8 @@ def run_benchmark(arguments: argparse.Namespace) -> dict[str, Any]:
         "corpus_cases_sha256": document["cases_sha256"],
         "rater": str(rater),
         "rater_sha256": sha256(rater),
-        "uniqueness_enabled": arguments.allow_uniqueness,
+        "uniqueness_mode": selected_uniqueness_mode,
+        "uniqueness_enabled": selected_uniqueness_mode != "disabled",
         "elapsed_seconds": elapsed,
         "matches": sum(result["matches"] for result in results),
         "results": results,
@@ -342,8 +363,18 @@ def run_parallel_benchmark(
     threads = arguments.parallel_threads
     if threads is None:
         raise ValueError("parallel benchmark requires --parallel-threads")
-    baseline_command = rater_command(rater, arguments.allow_uniqueness)
-    parallel_command = rater_command(rater, arguments.allow_uniqueness, threads)
+    selected_uniqueness_mode = uniqueness_mode(arguments)
+    baseline_command = rater_command(
+        rater,
+        arguments.allow_uniqueness,
+        legacy_uniqueness=arguments.legacy_uniqueness,
+    )
+    parallel_command = rater_command(
+        rater,
+        arguments.allow_uniqueness,
+        threads,
+        arguments.legacy_uniqueness,
+    )
     payload = "".join(case["expanded_minlex"] + "\n" for case in cases)
     measurements: dict[str, list[float]] = {"baseline": [], "parallel": []}
     run_order: list[list[str]] = []
@@ -358,13 +389,17 @@ def run_parallel_benchmark(
         )
         run_order.append(order)
         pair: dict[str, dict[str, Any]] = {}
-        for mode in order:
-            command = baseline_command if mode == "baseline" else parallel_command
+        for execution_mode in order:
+            command = (
+                baseline_command
+                if execution_mode == "baseline"
+                else parallel_command
+            )
             result = run_rater_once(
                 command, payload, arguments.timeout, len(cases)
             )
-            pair[mode] = result
-            measurements[mode].append(result["elapsed_seconds"])
+            pair[execution_mode] = result
+            measurements[execution_mode].append(result["elapsed_seconds"])
 
         require_identical_stdout(
             pair["baseline"]["stdout"],
@@ -377,13 +412,13 @@ def run_parallel_benchmark(
             canonical_stdout = pair["baseline"]["stdout"]
             canonical_ratings = pair["baseline"]["ratings"]
         else:
-            for mode in ("baseline", "parallel"):
+            for execution_mode in ("baseline", "parallel"):
                 require_identical_stdout(
                     canonical_stdout,
-                    pair[mode]["stdout"],
+                    pair[execution_mode]["stdout"],
                     start=arguments.start,
                     reference_label="baseline run 1",
-                    candidate_label=f"{mode} run {run_index + 1}",
+                    candidate_label=f"{execution_mode} run {run_index + 1}",
                 )
 
     if canonical_stdout is None or canonical_ratings is None:
@@ -416,7 +451,8 @@ def run_parallel_benchmark(
         "selection": {"start": arguments.start, "limit": arguments.limit},
         "rater": str(rater),
         "rater_sha256": sha256(rater),
-        "uniqueness_enabled": arguments.allow_uniqueness,
+        "uniqueness_mode": selected_uniqueness_mode,
+        "uniqueness_enabled": selected_uniqueness_mode != "disabled",
         "machine": machine_metadata(cpus),
         "policy": {
             "runs": arguments.runs,

@@ -75,6 +75,11 @@ DEFAULT_CASE_IDS = (
     "dynamic_forcing_chain_plus_9_3",
     "dynamic_forcing_chain_plus_9_8",
 )
+FAST_RATER_PROFILES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("default", ()),
+    ("uniqueness", ("--allow-uniqueness",)),
+    ("legacy-uniqueness", ("--legacy-uniqueness",)),
+)
 
 
 class BenchmarkError(RuntimeError):
@@ -149,9 +154,12 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--rater-mode",
-        choices=("default", "uniqueness", "both"),
+        choices=("default", "uniqueness", "legacy-uniqueness", "both", "all"),
         default="default",
-        help="benchmark the product default, compatibility opt-in, or both",
+        help=(
+            "benchmark the product default, corrected uniqueness, legacy "
+            "uniqueness, the original default/corrected pair, or all three"
+        ),
     )
     parser.add_argument(
         "--generic-rust",
@@ -348,6 +356,8 @@ def executable_engine(
     label: str,
     path: Path,
     arguments: list[str],
+    *,
+    enforce_frozen_rating: bool = True,
 ) -> Engine:
     resolved = path.resolve()
     if not resolved.is_file():
@@ -360,6 +370,7 @@ def executable_engine(
         ],
         resolved,
         run_identification([str(resolved), "--version"]),
+        enforce_frozen_rating=enforce_frozen_rating,
     )
 
 
@@ -389,25 +400,24 @@ def build_engines(
 ) -> list[Engine]:
     del preferences_root  # command factories receive the per-invocation directory
     engines: list[Engine] = []
-    modes = (
-        ("default", []),
-        ("uniqueness", ["--allow-uniqueness"]),
-    )
     enabled_modes = {
         "default": {"default"},
         "uniqueness": {"uniqueness"},
+        "legacy-uniqueness": {"legacy-uniqueness"},
         "both": {"default", "uniqueness"},
+        "all": {"default", "uniqueness", "legacy-uniqueness"},
     }[arguments.rater_mode]
     for prefix, path in (("pre", arguments.pre_rater), ("post", arguments.post_rater)):
         if path is None:
             continue
-        for mode, mode_arguments in modes:
+        for mode, mode_arguments in FAST_RATER_PROFILES:
             if mode in enabled_modes:
                 engines.append(
                     executable_engine(
                         f"{prefix}-{mode}",
                         path,
                         ["--format=%r/%p/%d", "--input=-", *mode_arguments],
+                        enforce_frozen_rating=mode != "legacy-uniqueness",
                     )
                 )
     if arguments.generic_rust is not None:
@@ -568,6 +578,38 @@ def parse_engine_timeouts(values: list[str], labels: set[str]) -> dict[str, floa
 
 
 def terminate_process_group(process: subprocess.Popen[str]) -> None:
+    if os.name == "nt":
+        try:
+            os.kill(process.pid, signal.CTRL_BREAK_EVENT)
+        except OSError:
+            pass
+        taskkill = shutil.which("taskkill")
+        if taskkill is not None:
+            try:
+                subprocess.run(
+                    [taskkill, "/PID", str(process.pid), "/T", "/F"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=2.0,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            process.wait()
+        return
+
     try:
         os.killpg(process.pid, signal.SIGTERM)
         process.wait(timeout=2.0)
@@ -581,6 +623,11 @@ def terminate_process_group(process: subprocess.Popen[str]) -> None:
         process.wait()
 
 
+def load_average() -> tuple[float, float, float] | None:
+    getloadavg = getattr(os, "getloadavg", None)
+    return None if getloadavg is None else getloadavg()
+
+
 def close_process_pipes(process: subprocess.Popen[str]) -> None:
     for stream in (process.stdin, process.stdout, process.stderr):
         if stream is not None and not stream.closed:
@@ -589,6 +636,13 @@ def close_process_pipes(process: subprocess.Popen[str]) -> None:
 
 def run_process(command: list[str], payload: str, timeout: float) -> tuple[float, str]:
     started = time.perf_counter()
+    process_group_options: dict[str, Any]
+    if os.name == "nt":
+        process_group_options = {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP
+        }
+    else:
+        process_group_options = {"start_new_session": True}
     try:
         process = subprocess.Popen(
             command,
@@ -596,7 +650,7 @@ def run_process(command: list[str], payload: str, timeout: float) -> tuple[float
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            start_new_session=True,
+            **process_group_options,
         )
     except OSError as error:
         raise BenchmarkError(f"cannot start {' '.join(command)}: {error}") from error
@@ -639,6 +693,19 @@ def parse_ratings(output: str, expected_lines: int, label: str) -> list[str]:
     return ratings
 
 
+def require_matching_pre_post_rating(
+    case_id: str,
+    mode: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> None:
+    if before["rating"] != after["rating"]:
+        raise BenchmarkError(
+            f"pre/post {mode} rating mismatch for {case_id}: "
+            f"{before['rating']} != {after['rating']}"
+        )
+
+
 def cpu_description() -> str:
     try:
         for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
@@ -662,7 +729,7 @@ def machine_metadata(taskset: str | None, cpu: int | None) -> dict[str, Any]:
         "available_cpus": available_cpus(),
         "cgroup_cpu_max": cpu_quota,
         "affinity": "unrestricted" if taskset is None else f"single CPU {cpu}",
-        "load_average_start": os.getloadavg(),
+        "load_average_start": load_average(),
     }
 
 
@@ -841,7 +908,7 @@ def benchmark(
     }
     comparisons: list[dict[str, Any]] = []
     for case in cases:
-        for mode in ("default", "uniqueness"):
+        for mode, _arguments in FAST_RATER_PROFILES:
             before = by_case_engine.get((case["id"], f"pre-{mode}"))
             after = by_case_engine.get((case["id"], f"post-{mode}"))
             if (
@@ -851,6 +918,7 @@ def benchmark(
                 or after.get("timed_out")
             ):
                 continue
+            require_matching_pre_post_rating(case["id"], mode, before, after)
             speedup = before["median_seconds"] / after["median_seconds"]
             reduction = 1.0 - after["median_seconds"] / before["median_seconds"]
             comparison = {
@@ -866,7 +934,7 @@ def benchmark(
                 f"speedup {case['id']} ({mode}): {speedup:.3f}x; "
                 f"wall-time reduction {reduction * 100.0:.1f}%"
             )
-    machine["load_average_end"] = os.getloadavg()
+    machine["load_average_end"] = load_average()
     return {
         "schema_version": 1,
         "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

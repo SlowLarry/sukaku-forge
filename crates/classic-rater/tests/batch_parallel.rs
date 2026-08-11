@@ -10,6 +10,8 @@ const EASY: &str =
     "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79";
 const SECOND_EASY: &str =
     "200080300060070084030500209000105408000000000402706000301007040720040060004010003";
+const UNIQUE_RECTANGLE_TYPE_3_FIX: &str =
+    "1........4.6.891...89.3...4.....5..1..7....2.6.....37..7..6......2...9.....843.5.";
 
 fn run_rater(arguments: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_sukaku-forge-rate"))
@@ -145,4 +147,65 @@ fn threads_option_does_not_change_a_positional_rating() {
     assert!(threaded.status.success());
     assert_eq!(threaded.stdout, default.stdout);
     assert_eq!(threaded.stderr, default.stderr);
+}
+
+#[test]
+fn threaded_trace_exactly_matches_one_worker_and_keeps_puzzles_grouped() {
+    let input = format!("{SOLVED}\n{UNIQUE_RECTANGLE_TYPE_3_FIX}\n{EASY}\n");
+    let one_thread = run_rater(&["--trace", "--allow-uniqueness", "--threads=1"], &input);
+    let three_threads = run_rater(&["--trace", "--allow-uniqueness", "--threads=3"], &input);
+
+    assert!(
+        one_thread.status.success(),
+        "one-worker trace failed: {}",
+        String::from_utf8_lossy(&one_thread.stderr)
+    );
+    assert!(
+        three_threads.status.success(),
+        "parallel trace failed: {}",
+        String::from_utf8_lossy(&three_threads.stderr)
+    );
+    assert_eq!(three_threads.stdout, one_thread.stdout);
+
+    let output = String::from_utf8(one_thread.stdout).unwrap();
+    let results = output
+        .lines()
+        .filter(|line| line.starts_with("RESULT\t"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results,
+        vec![
+            "RESULT\t0.0\t0.0\t0.0\tNo solution\tNo solution\tNo solution",
+            "RESULT\t7.3\t1.2\t1.2\tForcing Chain\tHidden Single\tHidden Single",
+            "RESULT\t1.2\t1.2\t1.2\tHidden Single\tHidden Single\tHidden Single",
+        ]
+    );
+
+    let legacy_one = run_rater(&["--trace", "--legacy-uniqueness", "--threads=1"], &input);
+    let legacy_three = run_rater(&["--trace", "--legacy-uniqueness", "--threads=3"], &input);
+    assert!(legacy_one.status.success());
+    assert!(legacy_three.status.success());
+    assert_eq!(legacy_three.stdout, legacy_one.stdout);
+    assert!(
+        String::from_utf8(legacy_one.stdout)
+            .unwrap()
+            .contains("RESULT\t8.3\t1.2\t1.2\tCell Forcing Chains")
+    );
+}
+
+#[test]
+fn threaded_trace_writes_only_the_successful_prefix_before_an_error() {
+    let invalid = ".".repeat(80);
+    let input = format!("{SOLVED}\n{invalid}\n{EASY}\n");
+    let output = run_rater(&["--trace", "--threads=3"], &input);
+
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "RESULT\t0.0\t0.0\t0.0\tNo solution\tNo solution\tNo solution\n"
+    );
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("puzzle on input line 2"));
+    assert!(error.contains("got 80"));
+    assert!(!error.contains("input line 3"));
 }

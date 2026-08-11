@@ -99,17 +99,35 @@ class ClassicRater:
 
     Args:
         threads: Worker count for :meth:`rate_many`, from 1 through 256.
-        allow_uniqueness: Enable Unique Loops and BUG. These techniques are
-            disabled by default because they assume exactly one solution.
+        allow_uniqueness: Enable the corrected Unique Loop and BUG
+            implementations. These techniques are disabled by default because
+            they assume exactly one solution.
+        legacy_uniqueness: Enable the original SE 1.2.1 implementations of
+            Unique Loops and BUG, including their known legacy behavior.
+            Mutually exclusive with ``allow_uniqueness``.
     """
 
     __slots__ = ("_native", "_threads")
 
-    def __init__(self, *, threads: int = 1, allow_uniqueness: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        threads: int = 1,
+        allow_uniqueness: bool = False,
+        legacy_uniqueness: bool = False,
+    ) -> None:
         self._threads = _validate_threads(threads)
         if not isinstance(allow_uniqueness, bool):
             raise TypeError("allow_uniqueness must be a bool")
-        self._native = _native._ClassicRater(allow_uniqueness)
+        if not isinstance(legacy_uniqueness, bool):
+            raise TypeError("legacy_uniqueness must be a bool")
+        if allow_uniqueness and legacy_uniqueness:
+            raise ValueError(
+                "allow_uniqueness and legacy_uniqueness are mutually exclusive"
+            )
+        self._native = _native._ClassicRater(
+            allow_uniqueness, legacy_uniqueness
+        )
 
     @property
     def threads(self) -> int:
@@ -119,9 +137,15 @@ class ClassicRater:
 
     @property
     def allow_uniqueness(self) -> bool:
-        """Whether uniqueness-dependent techniques are enabled."""
+        """Whether the corrected uniqueness mode was selected."""
 
         return self._native.allow_uniqueness
+
+    @property
+    def legacy_uniqueness(self) -> bool:
+        """Whether legacy uniqueness-dependent implementations are enabled."""
+
+        return self._native.legacy_uniqueness
 
     def rate(self, puzzle: str) -> Rating:
         """Rate one 81-character value grid."""
@@ -169,10 +193,18 @@ class ClassicRater:
             raise RaterError(str(error)) from None
 
 
-def rate(puzzle: str, *, allow_uniqueness: bool = False) -> Rating:
+def rate(
+    puzzle: str,
+    *,
+    allow_uniqueness: bool = False,
+    legacy_uniqueness: bool = False,
+) -> Rating:
     """Rate one classic 9x9 puzzle with a short-lived native rater."""
 
-    return ClassicRater(allow_uniqueness=allow_uniqueness).rate(puzzle)
+    return ClassicRater(
+        allow_uniqueness=allow_uniqueness,
+        legacy_uniqueness=legacy_uniqueness,
+    ).rate(puzzle)
 
 
 def rate_many(
@@ -180,11 +212,14 @@ def rate_many(
     *,
     threads: int = 1,
     allow_uniqueness: bool = False,
+    legacy_uniqueness: bool = False,
 ) -> list[Rating]:
     """Rate an ordered batch with a short-lived native rater."""
 
     return ClassicRater(
-        threads=threads, allow_uniqueness=allow_uniqueness
+        threads=threads,
+        allow_uniqueness=allow_uniqueness,
+        legacy_uniqueness=legacy_uniqueness,
     ).rate_many(puzzles)
 
 

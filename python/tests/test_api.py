@@ -21,6 +21,10 @@ BUG_DEPENDENT = (
     "1.3.5..8...67.9.2.............3....7.6.......8...14..5"
     "5316...7......8....7....6.."
 )
+UNIQUE_LOOP_FIX_DEPENDENT = (
+    "1........4.6.891...89.3...4.....5..1..7....2.6.....37"
+    "..7..6......2...9.....843.5."
+)
 HARD = (
     "........1.....2....34..........5..6...17..3..8....9..4."
     "..6...7...8..4..9.2..3.5.."
@@ -65,11 +69,56 @@ class ClassicRaterTests(unittest.TestCase):
     def test_properties_and_uniqueness_opt_in(self) -> None:
         default = sukaku_forge.ClassicRater()
         opted_in = sukaku_forge.ClassicRater(allow_uniqueness=True)
+        legacy = sukaku_forge.ClassicRater(legacy_uniqueness=True)
         self.assertEqual(default.threads, 1)
         self.assertFalse(default.allow_uniqueness)
+        self.assertFalse(default.legacy_uniqueness)
         self.assertTrue(opted_in.allow_uniqueness)
+        self.assertFalse(opted_in.legacy_uniqueness)
+        self.assertFalse(legacy.allow_uniqueness)
+        self.assertTrue(legacy.legacy_uniqueness)
         self.assertEqual(default.rate(BUG_DEPENDENT).er_tenths, 71)
         self.assertEqual(opted_in.rate(BUG_DEPENDENT).er_tenths, 57)
+
+    def test_legacy_uniqueness_reproduces_the_unique_loop_defect(self) -> None:
+        self.assertEqual(
+            sukaku_forge.rate(
+                UNIQUE_LOOP_FIX_DEPENDENT, allow_uniqueness=True
+            ),
+            sukaku_forge.Rating(73, 12, 12),
+        )
+        self.assertEqual(
+            sukaku_forge.rate(
+                UNIQUE_LOOP_FIX_DEPENDENT, legacy_uniqueness=True
+            ),
+            sukaku_forge.Rating(83, 12, 12),
+        )
+        self.assertEqual(
+            sukaku_forge.rate_many(
+                [UNIQUE_LOOP_FIX_DEPENDENT], legacy_uniqueness=True
+            ),
+            [sukaku_forge.Rating(83, 12, 12)],
+        )
+
+    def test_uniqueness_modes_are_mutually_exclusive(self) -> None:
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            sukaku_forge.ClassicRater(
+                allow_uniqueness=True, legacy_uniqueness=True
+            )
+
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            sukaku_forge.rate(
+                EASY, allow_uniqueness=True, legacy_uniqueness=True
+            )
+
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            sukaku_forge._native._ClassicRater(True, True)
+
+    def test_uniqueness_mode_types_are_validated(self) -> None:
+        for keyword in ("allow_uniqueness", "legacy_uniqueness"):
+            with self.subTest(keyword=keyword):
+                with self.assertRaises(TypeError):
+                    sukaku_forge.ClassicRater(**{keyword: 1})
 
     def test_parallel_batch_preserves_order_and_matches_single(self) -> None:
         puzzles = [EASY, SOLVED, BUG_DEPENDENT, EASY]

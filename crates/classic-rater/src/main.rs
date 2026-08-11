@@ -4,13 +4,20 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 
 use sukaku_forge_classic_rater::{ClassicRater, MAX_THREADS};
-use sukaku_forge_engine::Se121Rating;
+use sukaku_forge_core::{ConstraintTopology, VariantConfig};
+use sukaku_forge_engine::{Rating, RatingTracker, Se121Rating};
 
 const DEFAULT_FORMAT: &str = "%r/%p/%d";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OutputMode<'a> {
+    Rating(&'a str),
+    Trace,
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -24,7 +31,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut format = DEFAULT_FORMAT.to_owned();
+    let mut format_was_explicit = false;
     let mut allow_uniqueness = false;
+    let mut legacy_uniqueness = false;
+    let mut trace = false;
     let mut threads = 1_usize;
     let mut positional = None;
     for argument in env::args().skip(1) {
@@ -39,6 +49,7 @@ fn run() -> Result<(), String> {
         if let Some(value) = argument.strip_prefix("--format=") {
             validate_format(value)?;
             format = value.to_owned();
+            format_was_explicit = true;
             continue;
         }
         if let Some(value) = argument.strip_prefix("--threads=") {
@@ -52,6 +63,14 @@ fn run() -> Result<(), String> {
             allow_uniqueness = true;
             continue;
         }
+        if argument == "--legacy-uniqueness" {
+            legacy_uniqueness = true;
+            continue;
+        }
+        if argument == "--trace" {
+            trace = true;
+            continue;
+        }
         if argument.starts_with('-') {
             return Err(format!("unsupported option {argument}\n{}", usage()));
         }
@@ -61,11 +80,29 @@ fn run() -> Result<(), String> {
     }
     validate_format(&format)?;
 
-    let rater = ClassicRater::new().with_uniqueness(allow_uniqueness);
+    if allow_uniqueness && legacy_uniqueness {
+        return Err("--allow-uniqueness and --legacy-uniqueness are mutually exclusive".to_owned());
+    }
+    if trace && format_was_explicit {
+        return Err("--format cannot be used with --trace".to_owned());
+    }
+
+    let rater = if allow_uniqueness {
+        ClassicRater::new().with_uniqueness(true)
+    } else if legacy_uniqueness {
+        ClassicRater::new().with_legacy_uniqueness(true)
+    } else {
+        ClassicRater::new()
+    };
+    let output_mode = if trace {
+        OutputMode::Trace
+    } else {
+        OutputMode::Rating(&format)
+    };
     let stdout = io::stdout();
     let mut output = BufWriter::new(stdout.lock());
     if let Some(puzzle) = positional {
-        rate_and_write(&rater, &mut output, &format, &puzzle, None)?;
+        render_and_write(&rater, &mut output, output_mode, &puzzle, None)?;
         return output
             .flush()
             .map_err(|error| format!("failed to flush stdout: {error}"));
@@ -73,13 +110,13 @@ fn run() -> Result<(), String> {
 
     if threads == 1 {
         let stdin = io::stdin();
-        rate_lines_sequential(&rater, stdin.lock(), &mut output, &format)?;
+        render_lines_sequential(&rater, stdin.lock(), &mut output, output_mode)?;
     } else {
-        rate_lines(
+        render_lines(
             &rater,
             BufReader::new(io::stdin()),
             &mut output,
-            &format,
+            output_mode,
             threads,
         )?;
     }
@@ -88,29 +125,29 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("failed to flush stdout: {error}"))
 }
 
-fn rate_lines<R>(
+fn render_lines<R>(
     rater: &ClassicRater,
     input: R,
     output: &mut impl Write,
-    format: &str,
+    mode: OutputMode<'_>,
     threads: usize,
 ) -> Result<(), String>
 where
     R: BufRead + Send + 'static,
 {
     if threads == 1 {
-        return rate_lines_sequential(rater, input, output, format);
+        return render_lines_sequential(rater, input, output, mode);
     }
     process_lines(input, output, threads, |puzzle, line_number| {
-        rate_and_render(rater, format, puzzle, Some(line_number))
+        render_puzzle(rater, mode, puzzle, Some(line_number))
     })
 }
 
-fn rate_lines_sequential(
+fn render_lines_sequential(
     rater: &ClassicRater,
     input: impl BufRead,
     output: &mut impl Write,
-    format: &str,
+    mode: OutputMode<'_>,
 ) -> Result<(), String> {
     let mut count = 0_usize;
     for (line_index, line) in input.lines().enumerate() {
@@ -119,7 +156,7 @@ fn rate_lines_sequential(
         if puzzle.is_empty() {
             continue;
         }
-        rate_and_write(rater, output, format, puzzle, Some(line_index + 1))?;
+        render_and_write(rater, output, mode, puzzle, Some(line_index + 1))?;
         count += 1;
     }
     if count == 0 {
@@ -490,15 +527,27 @@ where
     }
 }
 
-fn rate_and_write(
+fn render_and_write(
     rater: &ClassicRater,
     output: &mut impl Write,
-    format: &str,
+    mode: OutputMode<'_>,
     puzzle: &str,
     line_number: Option<usize>,
 ) -> Result<(), String> {
-    let rendered = rate_and_render(rater, format, puzzle, line_number)?;
+    let rendered = render_puzzle(rater, mode, puzzle, line_number)?;
     write_rendered(output, &rendered)
+}
+
+fn render_puzzle(
+    rater: &ClassicRater,
+    mode: OutputMode<'_>,
+    puzzle: &str,
+    line_number: Option<usize>,
+) -> Result<Vec<u8>, String> {
+    match mode {
+        OutputMode::Rating(format) => rate_and_render(rater, format, puzzle, line_number),
+        OutputMode::Trace => trace_and_render(rater, puzzle, line_number),
+    }
 }
 
 fn rate_and_render(
@@ -518,6 +567,63 @@ fn rate_and_render(
         .map_err(|error| format!("failed to format output: {error}"))?;
     rendered.push(b'\n');
     Ok(rendered)
+}
+
+fn trace_and_render(
+    rater: &ClassicRater,
+    puzzle: &str,
+    line_number: Option<usize>,
+) -> Result<Vec<u8>, String> {
+    let trace = rater.trace_text(puzzle).map_err(|error| {
+        line_number.map_or_else(
+            || error.to_string(),
+            |line| format!("puzzle on input line {line}: {error}"),
+        )
+    })?;
+    let topology = classic_topology();
+    let mut ratings = RatingTracker::default();
+    let mut rendered = Vec::new();
+    for step in trace.steps() {
+        let inference = step.inference();
+        ratings.observe(inference);
+        writeln!(
+            rendered,
+            "STEP\t{}\t{}\t{}\t{}",
+            inference.rating(),
+            inference.description(topology),
+            step.values(),
+            step.candidates()
+        )
+        .map_err(|error| format!("failed to format output: {error}"))?;
+    }
+
+    let rating = trace.rating();
+    let result = ratings.result();
+    debug_assert_eq!(rating.ep(), result.ep().rating());
+    debug_assert_eq!(rating.ed(), result.ed().rating());
+    let er_name = if rating.er() == result.er().rating() {
+        result.er().name()
+    } else {
+        debug_assert_eq!(rating.er(), Rating::from_tenths(200));
+        "Beyond solver"
+    };
+    writeln!(
+        rendered,
+        "RESULT\t{}\t{}\t{}\t{}\t{}\t{}",
+        rating.er(),
+        rating.ep(),
+        rating.ed(),
+        er_name,
+        result.ep().name(),
+        result.ed().name()
+    )
+    .map_err(|error| format!("failed to format output: {error}"))?;
+    Ok(rendered)
+}
+
+fn classic_topology() -> &'static ConstraintTopology {
+    static TOPOLOGY: OnceLock<ConstraintTopology> = OnceLock::new();
+    TOPOLOGY.get_or_init(|| ConstraintTopology::new(VariantConfig::default()))
 }
 
 fn write_rendered(output: &mut impl Write, rendered: &[u8]) -> Result<(), String> {
@@ -580,10 +686,13 @@ fn write_formatted(
 }
 
 fn usage() -> &'static str {
-    "usage: sukaku-forge-rate [--format=FORMAT] [--input=-] [--threads=N] [--allow-uniqueness] [PUZZLE81]\n\
+    "usage: sukaku-forge-rate [--format=FORMAT | --trace] [--input=-] [--threads=N]\n\
+                         [--allow-uniqueness | --legacy-uniqueness] [PUZZLE81]\n\
      rates Classic 9x9 puzzles with the corrected SE 1.2.1-derived schedule\n\
      --threads=N (1..=256) rates independent stdin puzzles concurrently in input order\n\
-     Unique Loops and BUG are disabled unless --allow-uniqueness is supplied"
+     --trace emits grouped STEP/RESULT records and cannot be combined with --format\n\
+     Unique Loops and BUG are disabled by default; --allow-uniqueness uses corrected behavior\n\
+     --legacy-uniqueness restores their pristine SE 1.2.1 defects for audits only"
 }
 
 #[cfg(test)]
@@ -594,8 +703,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        DEFAULT_FORMAT, parse_thread_count, process_lines, rate_lines, usage, validate_format,
-        write_formatted,
+        DEFAULT_FORMAT, OutputMode, parse_thread_count, process_lines, render_lines, usage,
+        validate_format, write_formatted,
     };
     use sukaku_forge_classic_rater::ClassicRater;
     use sukaku_forge_engine::{Rating, Se121Rating};
@@ -652,11 +761,11 @@ mod tests {
         let input = format!("\n{SOLVED}\r\n\n{SOLVED}\n");
         for threads in [1, 2] {
             let mut output = Vec::new();
-            rate_lines(
+            render_lines(
                 &rater,
                 Cursor::new(input.clone().into_bytes()),
                 &mut output,
-                "%r/%p/%d",
+                OutputMode::Rating("%r/%p/%d"),
                 threads,
             )
             .unwrap();
@@ -937,10 +1046,15 @@ mod tests {
     }
 
     #[test]
-    fn help_documents_the_explicit_uniqueness_opt_in() {
+    fn help_documents_output_and_uniqueness_modes() {
         let help = usage();
         assert!(help.contains("--allow-uniqueness"));
-        assert!(help.contains("disabled unless"));
+        assert!(help.contains("--legacy-uniqueness"));
+        assert!(help.contains("--trace"));
+        assert!(help.contains("cannot be combined with --format"));
+        assert!(help.contains("disabled by default"));
+        assert!(help.contains("--allow-uniqueness uses corrected behavior"));
+        assert!(help.contains("defects for audits only"));
         assert!(help.contains("--threads=N"));
         assert!(help.contains("input order"));
     }

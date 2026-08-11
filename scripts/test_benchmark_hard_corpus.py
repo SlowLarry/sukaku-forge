@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -37,6 +39,20 @@ class HardCorpusBenchmarkTests(unittest.TestCase):
         self.assertEqual(selected[-1]["rating"], "11.8/11.8/3.4")
         self.assertIsNone(arguments.parallel_threads)
         self.assertEqual(arguments.runs, 1)
+        self.assertEqual(BENCHMARK.uniqueness_mode(arguments), "disabled")
+
+    def test_uniqueness_options_are_mutually_exclusive_and_explicit(self) -> None:
+        corrected = BENCHMARK.parse_arguments(["--allow-uniqueness"])
+        legacy = BENCHMARK.parse_arguments(["--legacy-uniqueness"])
+        self.assertEqual(BENCHMARK.uniqueness_mode(corrected), "corrected")
+        self.assertEqual(BENCHMARK.uniqueness_mode(legacy), "legacy")
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            BENCHMARK.parse_arguments(
+                ["--allow-uniqueness", "--legacy-uniqueness"]
+            )
 
     def test_slice_bounds_are_strict(self) -> None:
         with self.assertRaisesRegex(ValueError, "positive"):
@@ -127,6 +143,16 @@ class HardCorpusBenchmarkTests(unittest.TestCase):
             BENCHMARK.rater_command(rater, True, 4),
             [*uniqueness, "--threads=4"],
         )
+        legacy = BENCHMARK.rater_command(
+            rater, False, legacy_uniqueness=True
+        )
+        self.assertEqual(legacy[-1], "--legacy-uniqueness")
+        self.assertEqual(
+            BENCHMARK.rater_command(rater, False, 4, True),
+            [*legacy, "--threads=4"],
+        )
+        with self.assertRaisesRegex(ValueError, "mutually exclusive"):
+            BENCHMARK.rater_command(rater, True, legacy_uniqueness=True)
 
     def test_exact_stdout_comparison_reports_first_changed_row(self) -> None:
         BENCHMARK.require_identical_stdout(
@@ -168,7 +194,7 @@ class HardCorpusBenchmarkTests(unittest.TestCase):
         ):
             BENCHMARK.timing_summary([0.0], 10)
 
-    def test_legacy_run_keeps_the_schema_one_report_shape(self) -> None:
+    def test_single_process_run_keeps_the_schema_one_report_shape(self) -> None:
         rating = self.document["cases"][0]["rating"]
         completed = mock.Mock(returncode=0, stdout=rating + "\n", stderr="")
         with tempfile.TemporaryDirectory() as directory:
@@ -194,6 +220,7 @@ class HardCorpusBenchmarkTests(unittest.TestCase):
                 "corpus_cases_sha256",
                 "rater",
                 "rater_sha256",
+                "uniqueness_mode",
                 "uniqueness_enabled",
                 "elapsed_seconds",
                 "matches",
@@ -201,8 +228,40 @@ class HardCorpusBenchmarkTests(unittest.TestCase):
             ],
         )
         self.assertEqual(report["schema_version"], 1)
+        self.assertEqual(report["uniqueness_mode"], "disabled")
+        self.assertFalse(report["uniqueness_enabled"])
         self.assertNotIn("baseline", report)
         self.assertNotIn("parallel", report)
+
+    def test_legacy_run_propagates_flag_and_report_mode(self) -> None:
+        rating = self.document["cases"][0]["rating"]
+        completed = mock.Mock(returncode=0, stdout=rating + "\n", stderr="")
+        with tempfile.TemporaryDirectory() as directory:
+            rater = Path(directory) / "sukaku-forge-rate"
+            rater.write_bytes(b"test rater")
+            arguments = BENCHMARK.parse_arguments(
+                [
+                    f"--rater={rater}",
+                    "--start=1",
+                    "--limit=1",
+                    "--legacy-uniqueness",
+                ]
+            )
+            with (
+                mock.patch.object(
+                    BENCHMARK.subprocess, "run", return_value=completed
+                ) as run,
+                mock.patch.object(
+                    BENCHMARK.time, "perf_counter", side_effect=[10.0, 12.0]
+                ),
+            ):
+                report = BENCHMARK.run_benchmark(arguments)
+
+        command = run.call_args.args[0]
+        self.assertIn("--legacy-uniqueness", command)
+        self.assertNotIn("--allow-uniqueness", command)
+        self.assertEqual(report["uniqueness_mode"], "legacy")
+        self.assertTrue(report["uniqueness_enabled"])
 
     def test_parallel_runs_alternate_and_produce_schema_two_metrics(self) -> None:
         ratings = [case["rating"] for case in self.document["cases"][:2]]
